@@ -22,6 +22,7 @@ const safeBgUrl = s => {
 const svg = (d, extra = '') => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
 const I = {
   copy: svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>'),
+  paste: svg('<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>'),
   clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   check: svg('<path d="M20 6 9 17l-5-5"/>'),
   checkCircle: svg('<circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/>'),
@@ -201,6 +202,25 @@ const dtfShort = new Intl.DateTimeFormat('id-ID', { weekday: 'short', day: 'nume
 const tf = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false });
 const ts = v => v.jadwal ? new Date(v.jadwal).getTime() : NaN;
 const late = v => v.status === 'siap' && ts(v) < Date.now();
+const AUTO_DELETE_MS = 24 * 3600 * 1000;
+function isExpiredUploaded(v, now = Date.now()) {
+  if (!v || v.status !== 'sudah') return false;
+  const t = ts(v);
+  return !isNaN(t) && (now - t) > AUTO_DELETE_MS;
+}
+function pruneExpiredUploaded(showToast = false) {
+  const now = Date.now();
+  const expired = S.videos.filter(v => isExpiredUploaded(v, now));
+  if (!expired.length) return 0;
+  const expIds = new Set(expired.map(v => v.id));
+  S.videos = S.videos.filter(v => !expIds.has(v.id));
+  expired.forEach(v => deleteVideoFile(v.id));
+  if (sheetOpen && cur != null && expIds.has(cur)) closeSheet();
+  if (!$('#playerScrim').hidden && playerCur != null && playerCur !== '__draft' && expIds.has(playerCur)) closePlayer();
+  save();
+  if (showToast) toast(`${expired.length} jadwal sudah upload (>24 jam) dihapus otomatis`);
+  return expired.length;
+}
 function rel(t) {
   const diff = t - Date.now(), m = Math.round(Math.abs(diff) / 60000);
   let x;
@@ -216,10 +236,10 @@ function toInput(d) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 function defaultDate() { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(19, 0, 0, 0); return d; }
-function presetDate(days, hour) {
+function presetDate(days, hour, min = 0) {
   const d = new Date();
   d.setDate(d.getDate() + days);
-  d.setHours(hour, 0, 0, 0);
+  d.setHours(hour, min, 0, 0);
   return toInput(d);
 }
 function parseTagLines(s) {
@@ -243,6 +263,46 @@ function parseTagLines(s) {
 const normTags = s => parseTagLines(s).join('\n');
 const rawTagsForInput = s => parseTagLines(s).map(t => t.slice(1)).join('\n');
 const countTags = s => parseTagLines(s).length;
+let formPasteHandler = null;
+function mergeRawTags(existingStr, incomingRawList) {
+  const seen = new Set();
+  const out = [];
+  const add = tag => {
+    const clean = String(tag || '').replace(/^#+/, '').replace(/\s+/g, '');
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+  parseTagLines(existingStr).forEach(t => add(t.slice(1)));
+  incomingRawList.forEach(add);
+  return out.join('\n');
+}
+function extractCaptionParts(rawText) {
+  let text = String(rawText || '').replace(/\r\n/g, '\n');
+  let link = '';
+  const urlRe = /https?:\/\/[^\s<>"'()]+/gi;
+  text = text.replace(urlRe, match => {
+    const cleanUrl = match.replace(/[.,;:)\]]+$/, '');
+    const trailing = match.slice(cleanUrl.length);
+    if (!link && cleanUrl) link = cleanUrl;
+    return trailing;
+  });
+  const tags = [];
+  const tagRe = /(^|[\s,(;.!?])#([A-Za-z0-9_\u00C0-\u024F]+)/g;
+  text = text.replace(tagRe, (match, sep, word) => {
+    if (word) tags.push(word);
+    return sep;
+  });
+  const caption = text
+    .split('\n')
+    .map(l => l.replace(/[ \t]{2,}/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { caption, link, tags };
+}
 
 // ---------- render ----------
 function statusInfo(v) {
@@ -499,6 +559,12 @@ function renderDtPicker() {
   $('#dtMin').value = String(min);
   const chosen = new Date(year, month, dtState.day, hour, min);
   $('#dtPreview').textContent = `${dtf.format(chosen)} · ${pad2(hour)}:${pad2(min)}`;
+  const curTime = `${pad2(hour)}:${pad2(min)}`;
+  document.querySelectorAll('#dtRhythm .dt-rhythm-btn').forEach(btn => {
+    const active = btn.dataset.t === curTime;
+    btn.classList.toggle('on', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
 }
 function openDtPicker() {
   const inp = $('#fJadwal');
@@ -707,7 +773,12 @@ function openDetail(id) {
   let schedHtml = '<span>Belum dijadwalkan</span>';
   if (has) {
     schedHtml = `<span>${dtf.format(t)}, ${tf.format(t)}</span>`;
-    if (v.status === 'sudah') schedHtml += '<small>Sudah diupload, pengingat nonaktif</small>';
+    if (v.status === 'sudah') {
+      schedHtml += '<small>Sudah diupload, pengingat nonaktif</small>';
+      const expAt = t + AUTO_DELETE_MS;
+      if (expAt > Date.now()) schedHtml += `<small>Dihapus otomatis ${rel(expAt)}</small>`;
+      else schedHtml += '<small class="late">Akan dihapus otomatis (sudah &gt;24 jam)</small>';
+    }
     else {
       schedHtml += `<small class="${late(v) ? 'late' : ''}">${rel(t)}</small>`;
       if (t > Date.now()) {
@@ -811,10 +882,16 @@ function openForm(id) {
 
       <div class="form-sec">
         <div class="form-sec-title">Info video</div>
-        <label class="l" for="fJudul">Judul video <small>otomatis dari nama file</small></label>
-        <input class="in" id="fJudul" value="${esc(draft.file || (v ? v.judul : ''))}" placeholder="Otomatis mengikuti nama file video" readonly>
+        <label class="l" for="fJudul">
+          <span>Judul video <small>otomatis dari file</small></span>
+          <button type="button" class="mini paste-btn" data-act="paste" data-t="fJudul">${I.paste}<span>Tempel</span></button>
+        </label>
+        <input class="in" id="fJudul" value="${esc(draft.file || (v ? v.judul : ''))}" placeholder="Otomatis dari nama file atau tempel">
 
-        <label class="l" for="fProduk">Nama produk <small>opsional</small></label>
+        <label class="l" for="fProduk">
+          <span>Nama produk <small>opsional</small></span>
+          <button type="button" class="mini paste-btn" data-act="paste" data-t="fProduk">${I.paste}<span>Tempel</span></button>
+        </label>
         <input class="in" id="fProduk" value="${esc(v ? v.produk : '')}" placeholder="Nama produk">
 
         <label class="l" for="fCat">Kategori</label>
@@ -828,16 +905,25 @@ function openForm(id) {
 
       <div class="form-sec">
         <div class="form-sec-title">Caption & link</div>
-        <label class="l" for="fCap">Caption <small id="capCount">${(v && v.caption ? v.caption.length : 0)} karakter</small></label>
-        <textarea class="in" id="fCap" placeholder="Tulis caption video">${esc(v ? v.caption : '')}</textarea>
+        <label class="l" for="fCap">
+          <span>Caption <small id="capCount">${(v && v.caption ? v.caption.length : 0)} karakter</small></span>
+          <button type="button" class="mini paste-btn" data-act="paste" data-t="fCap">${I.paste}<span>Tempel</span></button>
+        </label>
+        <textarea class="in" id="fCap" placeholder="Tulis atau tempel caption (link & hashtag dipindah otomatis)">${esc(v ? v.caption : '')}</textarea>
 
-        <label class="l" for="fTag">Hashtag <small id="tagCount">${countTags(v ? v.hashtag : '')} tag · 1 baris per hashtag, # otomatis</small></label>
+        <label class="l" for="fTag">
+          <span>Hashtag <small id="tagCount">${countTags(v ? v.hashtag : '')} tag · 1 baris per hashtag, # otomatis</small></span>
+          <button type="button" class="mini paste-btn" data-act="paste" data-t="fTag">${I.paste}<span>Tempel</span></button>
+        </label>
         <textarea class="in" id="fTag" style="min-height:84px" placeholder="fashionanak&#10;tasanak&#10;racunshopee">${esc(rawTagsForInput(v ? v.hashtag : ''))}</textarea>
         <div class="tag-preview" id="tagPreview" hidden></div>
 
         <button type="button" class="btn sec" data-act="copyformcap" style="margin-top:10px">${I.copy}<span>Salin caption dan hashtag</span></button>
 
-        <label class="l" for="fLink">Link produk <small>opsional</small></label>
+        <label class="l" for="fLink">
+          <span>Link produk <small>opsional</small></span>
+          <button type="button" class="mini paste-btn" data-act="paste" data-t="fLink">${I.paste}<span>Tempel</span></button>
+        </label>
         <input class="in" id="fLink" type="url" inputmode="url" value="${esc(v ? v.link : '')}" placeholder="https://s.shopee.co.id/...">
         <button type="button" class="btn sec" data-act="copyformlink" style="margin-top:8px">${I.copy}<span>Salin link produk</span></button>
       </div>
@@ -852,9 +938,12 @@ function openForm(id) {
           <em>Ubah</em>
         </button>
         <div class="preset-row">
-          <button type="button" class="preset-btn" data-act="preset" data-d="0" data-h="19">Hari ini 19:00</button>
-          <button type="button" class="preset-btn" data-act="preset" data-d="1" data-h="12">Besok 12:00</button>
-          <button type="button" class="preset-btn" data-act="preset" data-d="1" data-h="19">Besok 19:00</button>
+          <button type="button" class="preset-btn" data-act="preset" data-d="0" data-h="12" data-m="0">Hari ini 12:00</button>
+          <button type="button" class="preset-btn" data-act="preset" data-d="0" data-h="19" data-m="30">Hari ini 19:30</button>
+          <button type="button" class="preset-btn" data-act="preset" data-d="1" data-h="7" data-m="30">Besok 07:30</button>
+          <button type="button" class="preset-btn" data-act="preset" data-d="1" data-h="12" data-m="0">Besok 12:00</button>
+          <button type="button" class="preset-btn" data-act="preset" data-d="1" data-h="19" data-m="30">Besok 19:30</button>
+          <button type="button" class="preset-btn" data-act="preset" data-d="1" data-h="21" data-m="0">Besok 21:00</button>
         </div>
 
         ${v ? `<div class="form-grid-2" style="margin-top:4px">
@@ -897,6 +986,85 @@ function openForm(id) {
     }
   };
   updateTagPreview();
+  const applySmartCaption = (rawText, atCursor) => {
+    const res = extractCaptionParts(rawText);
+    const capEl = $('#fCap');
+    if (atCursor && capEl) {
+      const start = capEl.selectionStart ?? capEl.value.length;
+      const end = capEl.selectionEnd ?? capEl.value.length;
+      const before = capEl.value.slice(0, start);
+      const after = capEl.value.slice(end);
+      const combined = [before.replace(/[ \t]+$/, ''), res.caption, after.replace(/^[ \t]+/, '')]
+        .filter((part, idx) => part || idx === 1)
+        .join(before && res.caption ? '\n' : '');
+      capEl.value = combined.replace(/\n{3,}/g, '\n\n').trim();
+    } else if (capEl) {
+      capEl.value = res.caption;
+    }
+    if (capEl) $('#capCount').textContent = `${capEl.value.length} karakter`;
+    if (res.link) {
+      const linkEl = $('#fLink');
+      if (linkEl) linkEl.value = res.link;
+    }
+    if (res.tags.length) {
+      const tagEl = $('#fTag');
+      if (tagEl) {
+        tagEl.value = mergeRawTags(tagEl.value, res.tags);
+        updateTagPreview();
+      }
+    }
+    const moved = [];
+    if (res.link) moved.push('link');
+    if (res.tags.length) moved.push(`${res.tags.length} hashtag`);
+    toast(moved.length ? `Ditempel · ${moved.join(' & ')} dipindahkan otomatis` : 'Caption ditempel');
+  };
+  $('#fCap').addEventListener('paste', e => {
+    const text = (e.clipboardData || window.clipboardData)?.getData('text/plain') || '';
+    if (!text) return;
+    const res = extractCaptionParts(text);
+    if (res.link || res.tags.length) {
+      e.preventDefault();
+      applySmartCaption(text, true);
+    }
+  });
+  $('#fTag').addEventListener('paste', e => {
+    const text = (e.clipboardData || window.clipboardData)?.getData('text/plain') || '';
+    if (!text) return;
+    if (/#/.test(text) || /[,;]/.test(text)) {
+      e.preventDefault();
+      const incoming = parseTagLines(text.replace(/[,;]+/g, '\n')).map(t => t.slice(1));
+      $('#fTag').value = mergeRawTags($('#fTag').value, incoming);
+      updateTagPreview();
+      toast(`${incoming.length} hashtag diformat (1 baris per hashtag)`);
+    }
+  });
+  formPasteHandler = (targetId, text) => {
+    const t = String(text || '');
+    if (!t.trim()) { toast('Clipboard masih kosong'); return; }
+    if (targetId === 'fCap') {
+      applySmartCaption(t, false);
+      return;
+    }
+    if (targetId === 'fTag') {
+      const incoming = parseTagLines(t.replace(/[,;]+/g, '\n')).map(x => x.slice(1));
+      $('#fTag').value = mergeRawTags($('#fTag').value, incoming);
+      updateTagPreview();
+      toast(`${incoming.length} hashtag ditempel`);
+      return;
+    }
+    if (targetId === 'fLink') {
+      const urlMatch = t.match(/https?:\/\/[^\s<>"'()]+/i);
+      const cleanLink = urlMatch ? urlMatch[0].replace(/[.,;:)\]]+$/, '') : t.trim().split(/\r?\n/)[0].trim();
+      $('#fLink').value = cleanLink;
+      toast('Link produk ditempel');
+      return;
+    }
+    const el = $('#' + targetId);
+    if (el) {
+      el.value = t.replace(/\s*\r?\n+\s*/g, ' ').trim();
+      toast(targetId === 'fJudul' ? 'Judul video ditempel' : 'Nama produk ditempel');
+    }
+  };
   $('#fCat').onchange = e => { $('#fCatNew').hidden = e.target.value !== '__new'; if (e.target.value === '__new') $('#fCatNew').focus(); };
   $('#fCap').oninput = e => { $('#capCount').textContent = `${e.target.value.length} karakter`; };
   $('#fTag').oninput = updateTagPreview;
@@ -962,7 +1130,7 @@ function makeThumb(file) {
   });
 }
 async function saveForm() {
-  const judul = (draft.file || $('#fJudul')?.value || '').trim();
+  const judul = ($('#fJudul')?.value || draft.file || '').trim();
   if (!judul) { toast('Pilih file video dulu'); return; }
   let kat = $('#fCat').value;
   if (kat === '__new') {
@@ -1228,6 +1396,20 @@ document.addEventListener('click', async e => {
       copy($('#fLink')?.value.trim() || '', 'Link produk', b);
       break;
     }
+    case 'paste': {
+      e.stopPropagation();
+      const targetId = b.dataset.t;
+      try {
+        if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('no-clipboard');
+        const txt = await navigator.clipboard.readText();
+        if (formPasteHandler) formPasteHandler(targetId, txt);
+      } catch (err) {
+        const el = $('#' + targetId);
+        if (el) el.focus();
+        toast('Tekan lama kolom lalu pilih Tempel');
+      }
+      break;
+    }
     case 'copyfname': {
       if (playerCur === '__draft' && draft.videoFile?.name) { copy(draft.videoFile.name, 'Nama file', b); break; }
       const v = get(playerCur);
@@ -1302,7 +1484,7 @@ document.addEventListener('click', async e => {
     }
     case 'preset': {
       const inp = $('#fJadwal');
-      if (inp) inp.value = presetDate(+b.dataset.d, +b.dataset.h);
+      if (inp) inp.value = presetDate(+b.dataset.d, +b.dataset.h, +(b.dataset.m || 0));
       syncJadwalBtn();
       break;
     }
@@ -1442,11 +1624,12 @@ if (AppP) {
     else if (sheetOpen) closeSheet();
     else AppP.exitApp();
   });
-  AppP.addListener('appStateChange', s => { if (s.isActive) { render(); syncNotifs(); } });
+  AppP.addListener('appStateChange', s => { if (s.isActive) { pruneExpiredUploaded(true); render(); syncNotifs(); } });
 }
-setInterval(() => { if (!document.hidden) render(); }, 60000);
+setInterval(() => { if (!document.hidden) { pruneExpiredUploaded(true); render(); } }, 60000);
 const verEl = $('#appVer');
 if (verEl) verEl.textContent = `v${VER}`;
+pruneExpiredUploaded(true);
 render();
 hydrateMediaIds();
 initNotif();

@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
 <header class="topbar">
@@ -125,12 +125,14 @@
             <select id="dtMin" class="in dt-sel" aria-label="Menit"></select>
           </div>
         </div>
-        <div class="dt-chips">
-          <button type="button" class="preset-btn" data-act="dttime" data-t="09:00">09:00</button>
-          <button type="button" class="preset-btn" data-act="dttime" data-t="12:00">12:00</button>
-          <button type="button" class="preset-btn" data-act="dttime" data-t="17:00">17:00</button>
-          <button type="button" class="preset-btn" data-act="dttime" data-t="19:00">19:00</button>
-          <button type="button" class="preset-btn" data-act="dttime" data-t="21:00">21:00</button>
+        <div class="dt-rhythm-lbl">Rekomendasi jam tayang</div>
+        <div class="dt-chips dt-rhythm-grid" id="dtRhythm">
+          <button type="button" class="dt-rhythm-btn" data-act="dttime" data-t="07:30"><b>07:30</b><span>Pagi</span></button>
+          <button type="button" class="dt-rhythm-btn" data-act="dttime" data-t="10:00"><b>10:00</b><span>Santai</span></button>
+          <button type="button" class="dt-rhythm-btn" data-act="dttime" data-t="12:00"><b>12:00</b><span>Istirahat</span></button>
+          <button type="button" class="dt-rhythm-btn" data-act="dttime" data-t="16:00"><b>16:00</b><span>Sore</span></button>
+          <button type="button" class="dt-rhythm-btn" data-act="dttime" data-t="19:30"><b>19:30</b><span>Prime</span></button>
+          <button type="button" class="dt-rhythm-btn" data-act="dttime" data-t="21:00"><b>21:00</b><span>Malam</span></button>
         </div>
       </div>
     </div>
@@ -191,6 +193,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=11"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>
