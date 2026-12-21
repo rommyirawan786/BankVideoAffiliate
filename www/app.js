@@ -634,7 +634,8 @@ async function openPlayer(id) {
         ? `Nama file tercatat: "${v.file}". Sinkronkan ulang folder atau pilih file dari File Manager.`
         : 'Pilih file video dari File Manager untuk memutar dan menyimpannya.';
       pickLbl.textContent = 'Pilih dari File Manager';
-      openMgrBtn.querySelector('span').textContent = 'Cari di File Manager';
+      openMgrBtn.querySelector('span').textContent = 'Bagi ke aplikasi lain';
+      openMgrBtn.disabled = true;
     };
     vid.onerror = showMissingLocal;
     vid.src = Cap.convertFileSrc(v.localUri);
@@ -643,7 +644,8 @@ async function openPlayer(id) {
     pickLbl.textContent = 'Ganti file video';
     const info = [v.file, formatBytes(v.localSize)].filter(Boolean).join(' · ');
     $('#playerMeta').textContent = info || 'Video tersimpan lokal';
-    openMgrBtn.querySelector('span').textContent = 'Buka di File Manager';
+    openMgrBtn.querySelector('span').textContent = 'Bagi ke aplikasi lain';
+    openMgrBtn.disabled = false;
     vid.play().catch(() => {});
     return;
   }
@@ -658,7 +660,8 @@ async function openPlayer(id) {
     pickLbl.textContent = 'Ganti file video';
     const info = [rec.name || v.file, formatBytes(rec.size || rec.blob.size)].filter(Boolean).join(' · ');
     $('#playerMeta').textContent = info;
-    openMgrBtn.querySelector('span').textContent = 'Buka di File Manager';
+    openMgrBtn.querySelector('span').textContent = 'Bagi ke aplikasi lain';
+    openMgrBtn.disabled = false;
     vid.play().catch(() => {});
   } else {
     empty.hidden = false;
@@ -667,7 +670,8 @@ async function openPlayer(id) {
       ? `Nama file tercatat: "${v.file}". Pilih file dari File Manager / galeri untuk langsung memutar dan menyimpannya di aplikasi.`
       : 'Pilih file video dari File Manager atau galeri untuk langsung memutar dan menyimpannya di perangkat ini.';
     pickLbl.textContent = 'Pilih dari File Manager';
-    openMgrBtn.querySelector('span').textContent = 'Cari di File Manager';
+    openMgrBtn.querySelector('span').textContent = 'Bagi ke aplikasi lain';
+    openMgrBtn.disabled = true;
   }
 }
 function openPlayerWithFile(file, titleText) {
@@ -687,7 +691,9 @@ function openPlayerWithFile(file, titleText) {
   vid.hidden = false;
   empty.hidden = true;
   $('#playerPickLbl').textContent = 'Ganti file video';
-  $('#playerOpenMgr').querySelector('span').textContent = 'Buka di File Manager';
+  const openMgrBtn = $('#playerOpenMgr');
+  openMgrBtn.querySelector('span').textContent = 'Bagi ke aplikasi lain';
+  openMgrBtn.disabled = false;
   $('#playerScrim').hidden = false;
   vid.play().catch(() => {});
 }
