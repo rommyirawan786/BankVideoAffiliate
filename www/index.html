@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=18">
+<link rel="stylesheet" href="style.css?v=19">
 </head>
 <body>
 <header class="topbar">
@@ -191,9 +191,59 @@
   </div>
 </div>
 
+<div class="folder-scrim" id="folderScrim" hidden>
+  <div class="folder-box" role="dialog" aria-modal="true" aria-labelledby="folderTitle">
+    <div class="sh-head">
+      <div>
+        <h3 id="folderTitle">Sinkronkan folder</h3>
+        <p id="folderSub">Pilih folder mana yang berisi video Anda</p>
+      </div>
+      <button type="button" class="icon-btn" data-act="closefolder" aria-label="Tutup pemilih folder">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="folder-body" id="folderStagePick">
+      <div class="folder-hero-ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+      </div>
+      <b class="folder-hero-title">Pilih folder yang ada videonya</b>
+      <p class="folder-hero-desc">Buka pengelola file untuk memilih folder utama. Setelah itu Anda bisa memilih folder / subfolder mana saja yang ingin disinkronkan.</p>
+      <button type="button" class="btn pri" data-act="pickfolderdir" style="margin-top:16px">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+        <span>Buka pemilih folder</span>
+      </button>
+      <button type="button" class="btn sec" data-act="pickmultivid" style="margin-top:8px">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3.5v11L16 14z" fill="currentColor" stroke="none"/></svg>
+        <span>Pilih beberapa file video</span>
+      </button>
+    </div>
+
+    <div class="folder-body" id="folderStageList" hidden>
+      <div class="folder-list-bar">
+        <span id="folderSummary"></span>
+        <div class="folder-list-actions">
+          <button type="button" class="folder-link-btn" data-act="folderall">Pilih semua</button>
+          <button type="button" class="folder-link-btn" data-act="foldernone">Kosongkan</button>
+        </div>
+      </div>
+      <div class="folder-list" id="folderList"></div>
+    </div>
+
+    <div class="folder-foot" id="folderFootPick">
+      <button type="button" class="btn sec" data-act="closefolder" style="margin:0">Tutup</button>
+    </div>
+    <div class="folder-foot folder-foot-2" id="folderFootList" hidden>
+      <button type="button" class="btn sec" data-act="folderreset" style="margin:0">Folder lain</button>
+      <button type="button" class="btn pri" data-act="foldersync" id="folderSyncBtn" style="margin:0">Sinkronkan</button>
+    </div>
+  </div>
+</div>
+
 <input type="file" id="batchFolderGlobal" webkitdirectory directory multiple hidden>
+<input type="file" id="batchMultiGlobal" accept="video/*" multiple hidden>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=18"></script>
+<script src="app.js?v=19"></script>
 </body>
 </html>

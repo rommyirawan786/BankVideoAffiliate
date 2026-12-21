@@ -1308,38 +1308,146 @@ function normBaseName(name) {
 }
 const VIDEO_EXT_RE = /\.(mp4|mov|m4v|mkv|webm|avi|3gp)$/i;
 const isVideoFile = f => !!f && ((f.type && f.type.startsWith('video/')) || VIDEO_EXT_RE.test(f.name || ''));
-async function collectDirVideos(dirHandle, out = []) {
+let scannedFolders = [];
+async function collectDirVideos(dirHandle, out = [], relDir = '') {
+  const curDir = relDir ? `${relDir}/${dirHandle.name}` : (dirHandle.name || 'Folder terpilih');
   for await (const entry of dirHandle.values()) {
     if (entry.kind === 'file') {
       try {
         const f = await entry.getFile();
-        if (isVideoFile(f)) out.push(f);
+        if (isVideoFile(f)) out.push({ file: f, folder: curDir });
       } catch (e) {}
     } else if (entry.kind === 'directory') {
-      try { await collectDirVideos(entry, out); } catch (e) {}
+      try { await collectDirVideos(entry, out, curDir); } catch (e) {}
     }
   }
   return out;
 }
-async function syncFolder() {
+function folderMatchCount(files) {
+  const targets = S.videos.filter(v => !mediaIds.has(v.id));
+  if (!targets.length) return 0;
+  const exactSet = new Set();
+  const stemCounts = new Map();
+  for (const f of files) {
+    exactSet.add(String(f.name || '').trim().toLowerCase());
+    const st = normBaseName(f.name);
+    if (st) stemCounts.set(st, (stemCounts.get(st) || 0) + 1);
+  }
+  let n = 0;
+  for (const v of targets) {
+    const cands = [v.file, v.judul].filter(Boolean);
+    const hit = cands.some(c => {
+      const ex = String(c).trim().toLowerCase();
+      if (exactSet.has(ex)) return true;
+      const st = normBaseName(c);
+      return st && stemCounts.get(st) === 1;
+    });
+    if (hit) n++;
+  }
+  return n;
+}
+function buildFolderGroups(entries) {
+  const map = new Map();
+  for (const item of entries) {
+    const f = item.file || item;
+    if (!isVideoFile(f)) continue;
+    let folder = item.folder;
+    if (!folder) {
+      const rel = f.webkitRelativePath || '';
+      const parts = rel.split('/').filter(Boolean);
+      folder = parts.length > 1 ? parts.slice(0, -1).join('/') : 'Folder terpilih';
+    }
+    if (!map.has(folder)) map.set(folder, []);
+    map.get(folder).push(f);
+  }
+  const groups = Array.from(map.entries()).map(([name, files]) => ({
+    name,
+    files,
+    matches: folderMatchCount(files),
+    selected: false
+  }));
+  const anyMatch = groups.some(g => g.matches > 0);
+  groups.forEach(g => { g.selected = anyMatch ? g.matches > 0 : true; });
+  groups.sort((a, b) => (b.matches - a.matches) || a.name.localeCompare(b.name, 'id'));
+  return groups;
+}
+function updateFolderSyncBtn() {
+  const btn = $('#folderSyncBtn');
+  if (!btn) return;
+  const selGroups = scannedFolders.filter(g => g.selected);
+  const vidCount = selGroups.reduce((sum, g) => sum + g.files.length, 0);
+  btn.textContent = selGroups.length ? `Sinkronkan (${vidCount} video)` : 'Pilih folder dulu';
+  btn.disabled = !selGroups.length;
+}
+function renderFolderGroups() {
+  const listEl = $('#folderList');
+  const sumEl = $('#folderSummary');
+  if (!listEl) return;
+  const totalVids = scannedFolders.reduce((sum, g) => sum + g.files.length, 0);
+  if (sumEl) sumEl.textContent = `${scannedFolders.length} folder · ${totalVids} video`;
+  listEl.innerHTML = scannedFolders.map((g, idx) => `
+    <label class="folder-item${g.selected ? ' sel' : ''}">
+      <input type="checkbox" data-folder-idx="${idx}" ${g.selected ? 'checked' : ''}>
+      <span class="folder-item-ico" aria-hidden="true">${I.folder}</span>
+      <span class="folder-item-info">
+        <span class="folder-item-name" style="display:block">${esc(g.name)}</span>
+        <span class="folder-item-meta" style="display:block">${g.files.length} video${g.matches ? ` · <b>${g.matches} cocok</b>` : ''}</span>
+      </span>
+    </label>
+  `).join('');
+  updateFolderSyncBtn();
+}
+function showFolderStage(stage) {
+  const isList = stage === 'list';
+  $('#folderStagePick').hidden = isList;
+  $('#folderFootPick').hidden = isList;
+  $('#folderStageList').hidden = !isList;
+  $('#folderFootList').hidden = !isList;
+  $('#folderSub').textContent = isList
+    ? 'Centang folder yang ingin disinkronkan'
+    : 'Pilih folder mana yang berisi video Anda';
+}
+function openFolderModal() {
   if (!S.videos.length) { toast('Belum ada data video untuk disinkronkan'); return; }
   const unlinked = S.videos.filter(v => !mediaIds.has(v.id)).length;
   if (!unlinked) { toast('Semua video sudah tersinkron & siap diputar'); return; }
+  if (scannedFolders.length) showFolderStage('list');
+  else showFolderStage('pick');
+  $('#folderScrim').hidden = false;
+}
+function closeFolderModal() {
+  const s = $('#folderScrim');
+  if (s) s.hidden = true;
+}
+function syncFolder() {
+  openFolderModal();
+}
+async function pickFolderDirectory() {
   if (typeof window.showDirectoryPicker === 'function') {
     try {
       const dir = await window.showDirectoryPicker({ mode: 'read' });
-      toast('Membaca isi folder...');
-      const files = await collectDirVideos(dir);
-      if (!files.length) { toast('Tidak ditemukan file video di folder tersebut'); return; }
-      await batchMatchVideos(files);
+      toast('Memindai folder...');
+      const entries = await collectDirVideos(dir);
+      if (!entries.length) { toast('Tidak ditemukan file video di folder tersebut'); return; }
+      scannedFolders = buildFolderGroups(entries);
+      renderFolderGroups();
+      showFolderStage('list');
       return;
     } catch (err) {
       if (err && err.name === 'AbortError') return;
-      // lanjut ke fallback input folder
     }
   }
   const inp = $('#batchFolderGlobal');
   if (inp) inp.click();
+}
+async function syncSelectedFolders() {
+  const selectedFiles = [];
+  for (const g of scannedFolders) {
+    if (g.selected) selectedFiles.push(...g.files);
+  }
+  if (!selectedFiles.length) { toast('Pilih minimal 1 folder'); return; }
+  closeFolderModal();
+  await batchMatchVideos(selectedFiles);
 }
 async function batchMatchVideos(fileList) {
   const files = Array.from(fileList || []).filter(isVideoFile);
@@ -1673,7 +1781,14 @@ document.addEventListener('click', async e => {
     case 'exact': if (!LN) { toast('Hanya tersedia di aplikasi Android'); break; } try { await LN.changeExactNotificationSetting(); } catch (x) {} notifStatus(); break;
     case 'testnotif': testNotif(); break;
     case 'export': exportData(); break;
-    case 'batchlink': syncFolder(); break;
+    case 'batchlink': openFolderModal(); break;
+    case 'closefolder': closeFolderModal(); break;
+    case 'pickfolderdir': pickFolderDirectory(); break;
+    case 'pickmultivid': { const inp = $('#batchMultiGlobal'); if (inp) inp.click(); break; }
+    case 'folderreset': scannedFolders = []; showFolderStage('pick'); break;
+    case 'folderall': scannedFolders.forEach(g => { g.selected = true; }); renderFolderGroups(); break;
+    case 'foldernone': scannedFolders.forEach(g => { g.selected = false; }); renderFolderGroups(); break;
+    case 'foldersync': syncSelectedFolders(); break;
   }
 });
 
@@ -1719,16 +1834,41 @@ $('#playerPick').addEventListener('change', async e => {
   toast(saved ? 'Video disimpan & siap diputar' : 'Gagal menyimpan file video lokal');
 });
 $('#dtScrim').addEventListener('click', e => { if (e.target.id === 'dtScrim') closeDtPicker(); });
-$('#batchFolderGlobal').addEventListener('change', async e => {
-  const files = e.target.files;
-  if (files && files.length) await batchMatchVideos(files);
+$('#folderScrim').addEventListener('click', e => { if (e.target.id === 'folderScrim') closeFolderModal(); });
+$('#folderList').addEventListener('change', e => {
+  const cb = e.target.closest('input[data-folder-idx]');
+  if (!cb) return;
+  const idx = +cb.dataset.folderIdx;
+  if (scannedFolders[idx]) {
+    scannedFolders[idx].selected = cb.checked;
+    const item = cb.closest('.folder-item');
+    if (item) item.classList.toggle('sel', cb.checked);
+    updateFolderSyncBtn();
+  }
+});
+$('#batchFolderGlobal').addEventListener('change', e => {
+  const files = Array.from(e.target.files || []);
   e.target.value = '';
+  if (!files.length) return;
+  const groups = buildFolderGroups(files.map(f => ({ file: f })));
+  if (!groups.length) { toast('Tidak ditemukan file video di folder tersebut'); return; }
+  scannedFolders = groups;
+  renderFolderGroups();
+  showFolderStage('list');
+});
+$('#batchMultiGlobal').addEventListener('change', async e => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = '';
+  if (!files.length) return;
+  closeFolderModal();
+  await batchMatchVideos(files);
 });
 $('#dtHour').addEventListener('change', e => { dtState.hour = +e.target.value || 0; renderDtPicker(); });
 $('#dtMin').addEventListener('change', e => { dtState.min = +e.target.value || 0; renderDtPicker(); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if (!$('#confirmScrim').hidden) closeConfirm();
+    else if (!$('#folderScrim').hidden) closeFolderModal();
     else if (!$('#dtScrim').hidden) closeDtPicker();
     else if (!$('#playerScrim').hidden) closePlayer();
     else if (sheetOpen) closeSheet();
@@ -1738,6 +1878,7 @@ document.addEventListener('keydown', e => {
 if (AppP) {
   AppP.addListener('backButton', () => {
     if (!$('#confirmScrim').hidden) closeConfirm();
+    else if (!$('#folderScrim').hidden) closeFolderModal();
     else if (!$('#dtScrim').hidden) closeDtPicker();
     else if (!$('#playerScrim').hidden) closePlayer();
     else if (sheetOpen) closeSheet();
