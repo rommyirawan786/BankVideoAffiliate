@@ -2,17 +2,38 @@
 'use strict';
 const VER = '1.0.0';
 const KEY = 'vam.v1';
+const VIEW_KEY = 'vam.view';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const svg = (d, extra = '') => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
+const safeUrl = s => {
+  const raw = String(s ?? '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : '';
+  } catch (e) { return ''; }
+};
+const safeBgUrl = s => {
+  if (!s) return '';
+  const v = String(s);
+  if (v.startsWith('data:image/')) return `style="background-image:url('${v.replace(/'/g, '')}')"`;
+  return '';
+};
+const svg = (d, extra = '') => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
 const I = {
   copy: svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>'),
   clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   check: svg('<path d="M20 6 9 17l-5-5"/>'),
+  checkCircle: svg('<circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/>'),
   close: svg('<path d="M18 6 6 18M6 6l12 12"/>'),
   edit: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'),
   trash: svg('<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/>'),
-  film: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 15h18M8 4v16M16 4v16"/>', 'width="38" height="38"')
+  ext: svg('<path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  play: svg('<path d="m8 5 11 7-11 7V5z" fill="currentColor" stroke="none"/>'),
+  folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>'),
+  cal: svg('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>'),
+  film: svg('<rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3.5v11L16 14z" fill="currentColor" stroke="none"/>', 'width="30" height="30"')
 };
 
 // ---------- data ----------
@@ -21,26 +42,136 @@ const native = !!(Cap.isNativePlatform && Cap.isNativePlatform());
 const P = native ? (Cap.Plugins || {}) : {};
 const LN = P.LocalNotifications, AppP = P.App, FS = P.Filesystem, Share = P.Share;
 
+const SAMPLE_CATS = new Set(['Fashion Anak', 'Tas Wanita', 'Tas Anak']);
 const def = () => ({
-  videos: [], cats: ['Fashion Anak', 'Tas Wanita', 'Tas Anak'], nextId: 1,
-  set: { store: 'Hanszy Store', remind: 1, atTime: true }
+  videos: [],
+  cats: [],
+  nextId: 1,
+  set: { remind: 1, atTime: true }
 });
+function normalizeState(d) {
+  const base = def();
+  const merged = Object.assign(base, d, { set: Object.assign(base.set, d.set || {}) });
+  delete merged.set.store;
+  if (!Array.isArray(merged.cats)) merged.cats = [];
+  return merged;
+}
 function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY) || 'null');
-    if (d && Array.isArray(d.videos)) return Object.assign(def(), d, { set: Object.assign(def().set, d.set || {}) });
+    if (d && Array.isArray(d.videos)) {
+      const hasOldStore = d.set && 'store' in d.set;
+      const s = normalizeState(d);
+      const usedCats = new Set(s.videos.map(v => v.kat).filter(Boolean));
+      const beforeLen = s.cats.length;
+      s.cats = s.cats.filter(c => !SAMPLE_CATS.has(c) || usedCats.has(c));
+      if (hasOldStore || s.cats.length !== beforeLen) {
+        try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) {}
+      }
+      return s;
+    }
   } catch (e) {}
   return def();
 }
 let S = load();
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); }
-  catch (e) { toast('Penyimpanan penuh. Hapus beberapa video atau buat cadangan dulu.'); }
+  catch (e) { toast('Penyimpanan penuh. Hapus beberapa video atau ekspor cadangan.'); }
   syncNotifs();
 }
-const V = { cat: 'all', st: 'all', q: '' };
-let cur = null, editing = null, draft = {}, sheetOpen = false;
+let savedView = 'grid';
+try { const v = localStorage.getItem(VIEW_KEY); if (v === 'list' || v === 'grid') savedView = v; } catch (e) {}
+const V = { cat: 'all', st: 'all', q: '', sort: 'schedule', view: savedView };
+let cur = null, editing = null, draft = {}, sheetOpen = false, confirmCb = null;
+let playerCur = null, playerUrl = null;
+const mediaIds = new Set();
 const get = id => S.videos.find(v => v.id === id);
+
+// ---------- indexeddb media ----------
+const MEDIA_DB = 'vam_media';
+const MEDIA_STORE = 'videos';
+let dbPromise = null;
+function openMediaDB() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    if (!window.indexedDB) { reject(new Error('no-idb')); return; }
+    const req = indexedDB.open(MEDIA_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(MEDIA_STORE)) db.createObjectStore(MEDIA_STORE, { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return dbPromise;
+}
+async function saveVideoFile(id, file) {
+  try {
+    const db = await openMediaDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE, 'readwrite');
+      tx.objectStore(MEDIA_STORE).put({ id, blob: file, name: file.name || `video-${id}.mp4`, type: file.type || 'video/mp4', size: file.size || 0, updatedAt: Date.now() });
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    mediaIds.add(id);
+    return true;
+  } catch (e) { return false; }
+}
+async function getVideoFile(id) {
+  try {
+    const db = await openMediaDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE, 'readonly');
+      const req = tx.objectStore(MEDIA_STORE).get(id);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) { return null; }
+}
+async function deleteVideoFile(id) {
+  mediaIds.delete(id);
+  try {
+    const db = await openMediaDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE, 'readwrite');
+      tx.objectStore(MEDIA_STORE).delete(id);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) {}
+}
+async function hydrateMediaIds() {
+  try {
+    const db = await openMediaDB();
+    const keys = await new Promise((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE, 'readonly');
+      const req = tx.objectStore(MEDIA_STORE).getAllKeys();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+    mediaIds.clear();
+    keys.forEach(k => mediaIds.add(+k));
+    render();
+  } catch (e) {}
+}
+function formatBytes(n) {
+  if (!n || n <= 0) return '';
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const s = String(r.result || '');
+      const i = s.indexOf(',');
+      resolve(i >= 0 ? s.slice(i + 1) : s);
+    };
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+}
 
 // ---------- waktu ----------
 const dtf = new Intl.DateTimeFormat('id-ID', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
@@ -54,7 +185,7 @@ function rel(t) {
   if (m < 60) x = `${Math.max(m, 1)} menit`;
   else if (m < 48 * 60) x = `${Math.round(m / 60)} jam`;
   else x = `${Math.round(m / 1440)} hari`;
-  return diff > 0 ? `dalam ${x}` : `terlambat ${x}`;
+  return diff > 0 ? `dalam ${x}` : `terlewat ${x}`;
 }
 const rl = h => h === 0.5 ? '30 menit' : h === 24 ? '1 hari' : `${h} jam`;
 const remindH = v => v.remind == null ? S.set.remind : v.remind;
@@ -63,199 +194,699 @@ function toInput(d) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 function defaultDate() { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(19, 0, 0, 0); return d; }
+function presetDate(days, hour) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  d.setHours(hour, 0, 0, 0);
+  return toInput(d);
+}
+function parseTagLines(s) {
+  const out = [];
+  for (const rawLine of String(s || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const hashCount = (line.match(/#/g) || []).length;
+    if (hashCount > 1) {
+      for (const tok of line.split(/[\s,]+/)) {
+        const cleaned = tok.replace(/^#+/, '').trim();
+        if (cleaned) out.push('#' + cleaned);
+      }
+    } else {
+      const cleaned = line.replace(/^#+/, '').replace(/\s+/g, '');
+      if (cleaned) out.push('#' + cleaned);
+    }
+  }
+  return out;
+}
+const normTags = s => parseTagLines(s).join('\n');
+const rawTagsForInput = s => parseTagLines(s).map(t => t.slice(1)).join('\n');
+const countTags = s => parseTagLines(s).length;
 
 // ---------- render ----------
-function stat(n, l, cls = '') { return `<div class="${cls}"><b>${n}</b><span>${l}</span></div>`; }
-function chip(act, val, label, n, on) {
-  return `<button class="chip ${on ? 'on' : ''}" data-act="${act}" data-v="${esc(val)}">${esc(label)}${n == null ? '' : `<i>${n}</i>`}</button>`;
+function statusInfo(v) {
+  if (v.status === 'sudah') return { cls: 'ok', icon: I.check, text: 'Sudah upload' };
+  if (late(v)) return { cls: 'late', icon: I.clock, text: 'Terlewatkan' };
+  return { cls: 'wait', icon: I.clock, text: 'Siap tayang' };
 }
-function pill(v) {
-  if (v.status === 'sudah') return `<span class="pill ok">${I.check}Sudah upload</span>`;
-  if (late(v)) return `<span class="pill late">${I.clock}Terlambat</span>`;
-  return `<span class="pill wait">${I.clock}Siap tayang</span>`;
+function statBtn(st, n, l, cls = '') {
+  const on = V.st === st ? 'active' : '';
+  return `<button class="stat-item ${cls} ${on}" data-act="st" data-v="${st}" aria-pressed="${V.st === st}">
+    <span class="stat-num">${n}</span>
+    <span class="stat-lbl">${l}</span>
+  </button>`;
+}
+function tabBtn(act, val, label, n, on, extraCls = '') {
+  return `<button class="tab-btn ${on ? 'on' : ''} ${extraCls}" role="tab" aria-selected="${on}" data-act="${act}" data-v="${esc(val)}">${esc(label)}<i>${n}</i></button>`;
+}
+function catBtn(val, label, n, on) {
+  return `<button class="cat-btn ${on ? 'on' : ''}" role="tab" aria-selected="${on}" data-act="cat" data-v="${esc(val)}">${esc(label)}<i>${n}</i></button>`;
 }
 function list() {
   const q = V.q.trim().toLowerCase();
-  return S.videos.filter(v =>
+  const filtered = S.videos.filter(v =>
     (V.cat === 'all' || (V.cat === '_none' ? !v.kat : v.kat === V.cat)) &&
     (V.st === 'all' || (V.st === 'telat' ? late(v) : v.status === V.st)) &&
-    (!q || [v.judul, v.produk, v.caption, v.hashtag].join(' ').toLowerCase().includes(q))
-  ).sort((a, b) => {
+    (!q || [v.judul, v.produk, v.caption, v.hashtag, v.kat].join(' ').toLowerCase().includes(q))
+  );
+  return filtered.sort((a, b) => {
+    if (V.sort === 'newest') return (b.created || b.id) - (a.created || a.id);
+    if (V.sort === 'title') return String(a.judul || '').localeCompare(String(b.judul || ''), 'id');
     if (a.status !== b.status) return a.status === 'siap' ? -1 : 1;
     const ta = isNaN(ts(a)) ? 8.64e15 : ts(a), tb = isNaN(ts(b)) ? 8.64e15 : ts(b);
     return a.status === 'siap' ? ta - tb : tb - ta;
   });
 }
-function card(v) {
-  const t = ts(v), has = !isNaN(t);
-  let l1 = 'Belum dijadwalkan', l2 = '';
-  if (has) {
-    l1 = dtfShort.format(t);
-    l2 = v.status === 'sudah' ? `${tf.format(t)}, sudah diupload` : `${tf.format(t)}, ${rel(t)}`;
-  }
-  const bg = v.thumb ? `style="background-image:url('${v.thumb}')"` : '';
+function cardGrid(v) {
+  const t = ts(v), has = !isNaN(t), st = statusInfo(v);
+  const dateLbl = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
+  const subLbl = has
+    ? (v.status === 'sudah' ? 'Sudah diupload' : rel(t))
+    : (v.produk || 'Atur jadwal tayang');
+  const subCls = v.status === 'sudah' ? 'ok' : (late(v) ? 'late' : '');
+  const kicker = v.kat || '';
+  const isDone = v.status === 'sudah';
+  const hasVid = mediaIds.has(v.id);
   return `<article class="card" data-act="open" data-id="${v.id}">
-    <div class="thumb" ${bg}>
+    <div class="thumb" data-act="play" data-id="${v.id}" role="button" tabindex="0" aria-label="Putar video ${esc(v.judul)}" ${safeBgUrl(v.thumb)}>
       ${v.thumb ? '' : `<div class="noimg">${I.film}</div>`}
-      <div>${pill(v)}${v.badge ? `<div class="badge">${esc(v.badge)}</div>` : ''}</div>
-      <div class="ttl">${esc(v.judul)}</div>
+      <span class="thumb-status ${st.cls}">${st.icon}${st.text}</span>
+      <span class="thumb-play ${hasVid ? 'has-media' : ''}" aria-hidden="true">${I.play}</span>
+      <div class="thumb-bottom">
+        ${kicker ? `<div class="thumb-kicker">${esc(kicker)}</div>` : ''}
+        <div class="ttl">${esc(v.judul)}</div>
+      </div>
     </div>
-    <div class="meta">
-      <div class="when"><b>${esc(l1)}</b><span class="${late(v) ? 'late' : ''}">${esc(l2)}</span></div>
-      <button class="icon-btn" data-act="copyall" data-id="${v.id}" aria-label="Salin caption dan hashtag">${I.copy}</button>
-    </div></article>`;
+    <div class="card-body">
+      <div class="card-meta">
+        <div class="meta-date">${esc(dateLbl)}</div>
+        <div class="meta-sub ${subCls}">${esc(subLbl)}</div>
+      </div>
+      <div class="card-actions">
+        <button class="qbtn" data-act="copyall" data-id="${v.id}" aria-label="Salin caption dan hashtag">${I.copy}<span>Salin</span></button>
+        <button class="qbtn icon-only ${isDone ? 'done-on' : ''}" data-act="togglest" data-id="${v.id}" aria-label="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}" title="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}">${isDone ? I.check : I.checkCircle}</button>
+      </div>
+    </div>
+  </article>`;
+}
+function cardList(v) {
+  const t = ts(v), has = !isNaN(t), st = statusInfo(v);
+  const when = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
+  const subRel = has && v.status === 'siap' ? rel(t) : '';
+  const isDone = v.status === 'sudah';
+  const hasVid = mediaIds.has(v.id);
+  const metaParts = [
+    `<span class="row-st ${st.cls}">${st.text}</span>`,
+    v.kat ? `<span>${esc(v.kat)}</span>` : '',
+    `<span>${esc(when)}</span>`,
+    subRel ? `<span class="${late(v) ? 'late' : ''}">${esc(subRel)}</span>` : ''
+  ].filter(Boolean).join('<span class="sep" aria-hidden="true">·</span>');
+  return `<article class="row-card" data-act="open" data-id="${v.id}">
+    <button class="row-thumb ${hasVid ? 'has-media' : ''}" data-act="play" data-id="${v.id}" aria-label="Putar video ${esc(v.judul)}" ${safeBgUrl(v.thumb)}>
+      ${v.thumb ? '' : I.film}
+      <span class="mini-play" aria-hidden="true">${I.play}</span>
+    </button>
+    <div class="row-main">
+      <div class="row-title">${esc(v.judul)}</div>
+      <div class="row-meta">${metaParts}</div>
+    </div>
+    <div class="row-actions">
+      <button class="qbtn icon-only ${hasVid ? 'done-on' : ''}" data-act="play" data-id="${v.id}" aria-label="Lihat video ${esc(v.judul)}" title="Lihat video">${I.play}</button>
+      <button class="qbtn" data-act="copyall" data-id="${v.id}" aria-label="Salin caption dan hashtag">${I.copy}<span class="row-copy-lbl">Salin</span></button>
+      <button class="qbtn icon-only ${isDone ? 'done-on' : ''}" data-act="togglest" data-id="${v.id}" aria-label="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}" title="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}">${isDone ? I.check : I.checkCircle}</button>
+    </div>
+  </article>`;
 }
 function render() {
   const vs = S.videos;
-  const siap = vs.filter(v => v.status === 'siap').length, telat = vs.filter(late).length;
-  $('#storeName').textContent = S.set.store || '';
-  $('#stats').innerHTML = stat(vs.length, 'Video') + stat(siap, 'Siap tayang') + stat(vs.length - siap, 'Sudah upload') + (telat ? stat(telat, 'Terlambat', 'warn') : '');
+  const siap = vs.filter(v => v.status === 'siap').length;
+  const sudah = vs.length - siap;
+  const telat = vs.filter(late).length;
+
+  const statsEl = $('#stats');
+  statsEl.classList.add('has-late');
+  statsEl.innerHTML =
+    statBtn('all', vs.length, 'Total video') +
+    statBtn('siap', siap, 'Siap tayang', 'wait') +
+    statBtn('sudah', sudah, 'Sudah upload', 'ok') +
+    statBtn('telat', telat, 'Terlewatkan', telat ? 'warn' : '');
+
+  $('#sts').innerHTML =
+    tabBtn('st', 'all', 'Semua', vs.length, V.st === 'all') +
+    tabBtn('st', 'siap', 'Siap tayang', siap, V.st === 'siap') +
+    tabBtn('st', 'sudah', 'Sudah upload', sudah, V.st === 'sudah') +
+    tabBtn('st', 'telat', 'Terlewatkan', telat, V.st === 'telat', telat ? 'warn-tab' : '');
+
   const none = vs.filter(v => !v.kat).length;
-  $('#cats').innerHTML = chip('cat', 'all', 'Semua Kategori', vs.length, V.cat === 'all') +
-    S.cats.map(c => chip('cat', c, c, vs.filter(v => v.kat === c).length, V.cat === c)).join('') +
-    (none ? chip('cat', '_none', 'Tanpa kategori', none, V.cat === '_none') : '');
-  $('#sts').innerHTML = chip('st', 'all', 'Semua', vs.length, V.st === 'all') +
-    chip('st', 'siap', 'Siap tayang', siap, V.st === 'siap') +
-    chip('st', 'sudah', 'Sudah upload', vs.length - siap, V.st === 'sudah') +
-    (telat ? chip('st', 'telat', 'Terlambat', telat, V.st === 'telat') : '');
+  const catsEl = $('#cats');
+  if (S.cats.length || (vs.length && none && none < vs.length)) {
+    catsEl.hidden = false;
+    catsEl.innerHTML =
+      catBtn('all', 'Semua kategori', vs.length, V.cat === 'all') +
+      S.cats.map(c => catBtn(c, c, vs.filter(v => v.kat === c).length, V.cat === c)).join('') +
+      (none ? catBtn('_none', 'Tanpa kategori', none, V.cat === '_none') : '');
+  } else {
+    catsEl.hidden = true;
+    catsEl.innerHTML = '';
+    if (V.cat !== 'all') V.cat = 'all';
+  }
+
+  document.querySelectorAll('.vt-btn').forEach(b => b.classList.toggle('on', b.dataset.v === V.view));
+  $('#sort').value = V.sort;
+  $('#qClear').hidden = !V.q;
+
   const items = list();
-  $('#grid').innerHTML = items.map(card).join('');
+  const grid = $('#grid');
+  grid.classList.toggle('list', V.view === 'list');
+  grid.innerHTML = items.map(V.view === 'list' ? cardList : cardGrid).join('');
+
   const e = $('#empty');
   e.hidden = items.length > 0;
   if (!items.length) {
-    e.innerHTML = vs.length
-      ? '<b>Tidak ada video yang cocok</b>Ubah filter kategori, status, atau kata pencarian.'
-      : '<b>Belum ada video</b>Tekan Tambah Video untuk menyimpan video, caption, hashtag, dan jadwal upload.';
+    if (vs.length) {
+      if (V.st === 'telat' && !V.q.trim() && V.cat === 'all') {
+        e.innerHTML = `<div class="empty-ico">${I.check}</div>
+          <b>Tidak ada video terlewatkan</b>
+          <p>Semua video yang belum diupload masih sesuai jadwal tayang.</p>
+          <div class="empty-actions"><button class="btn sec" style="width:auto;margin:0" data-act="resetall">Lihat semua video</button></div>`;
+      } else {
+        e.innerHTML = `<div class="empty-ico">${I.film}</div>
+          <b>Tidak ada video yang cocok</b>
+          <p>Coba ubah filter status, kategori, atau kata kunci pencarian.</p>
+          <div class="empty-actions"><button class="btn sec" style="width:auto;margin:0" data-act="resetall">Reset filter</button></div>`;
+      }
+    } else {
+      e.innerHTML = `<div class="empty-ico">${I.film}</div>
+        <b>Bank video masih kosong</b>
+        <p>Simpan judul, cover, caption, hashtag, dan jadwal upload agar siap salin kapan saja.</p>
+        <div class="empty-actions"><button class="btn pri" style="width:auto;margin:0" data-act="add">${I.plus}Tambah Video</button></div>`;
+    }
   }
 }
 
-// ---------- sheet ----------
+// ---------- sheet & confirm ----------
 function openSheet(html) {
-  const s = $('#sheet'); s.innerHTML = html; s.scrollTop = 0;
-  s.classList.add('on'); $('#scrim').classList.add('on'); sheetOpen = true;
+  const s = $('#sheet');
+  s.innerHTML = html;
+  const body = s.querySelector('.sh-body');
+  if (body) body.scrollTop = 0;
+  s.classList.add('on');
+  $('#scrim').classList.add('on');
+  sheetOpen = true;
 }
-function closeSheet() { $('#sheet').classList.remove('on'); $('#scrim').classList.remove('on'); sheetOpen = false; }
+function closeSheet() {
+  $('#sheet').classList.remove('on');
+  $('#scrim').classList.remove('on');
+  sheetOpen = false;
+}
+function askConfirm({ title, message, confirmLabel = 'Lanjutkan', danger = false, onConfirm }) {
+  $('#confirmTitle').textContent = title;
+  $('#confirmMsg').textContent = message;
+  const ok = $('#confirmOk');
+  ok.textContent = confirmLabel;
+  ok.className = `btn ${danger ? 'dng' : 'pri'}`;
+  confirmCb = onConfirm;
+  $('#confirmScrim').hidden = false;
+  ok.focus();
+}
+function closeConfirm() {
+  $('#confirmScrim').hidden = true;
+  confirmCb = null;
+}
+
+// ---------- pop-up date & time picker ----------
+const MONTHS_ID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+let dtState = { year: 2026, month: 0, day: 1, hour: 19, min: 0 };
+const pad2 = n => String(n).padStart(2, '0');
+function fmtJadwalVal(val) {
+  if (!val) return '';
+  const d = new Date(val);
+  if (isNaN(d.getTime())) return '';
+  return `${dtf.format(d)} · ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function syncJadwalBtn() {
+  const inp = $('#fJadwal');
+  const btn = $('#fJadwalBtn');
+  if (!inp || !btn) return;
+  const txt = fmtJadwalVal(inp.value);
+  btn.classList.toggle('empty', !txt);
+  const sp = btn.querySelector('span');
+  if (sp) sp.textContent = txt || 'Pilih tanggal & jam upload';
+}
+function initDtSelects() {
+  const hSel = $('#dtHour');
+  const mSel = $('#dtMin');
+  if (hSel && !hSel.options.length) {
+    hSel.innerHTML = Array.from({ length: 24 }, (_, i) => `<option value="${i}">${pad2(i)}</option>`).join('');
+  }
+  if (mSel && !mSel.options.length) {
+    mSel.innerHTML = Array.from({ length: 60 }, (_, i) => `<option value="${i}">${pad2(i)}</option>`).join('');
+  }
+}
+function renderDtPicker() {
+  const { year, month, day, hour, min } = dtState;
+  const maxDay = new Date(year, month + 1, 0).getDate();
+  if (day > maxDay) dtState.day = maxDay;
+
+  $('#dtMonthLbl').textContent = `${MONTHS_ID[month]} ${year}`;
+  const firstDow = (new Date(year, month, 1).getDay() + 6) % 7;
+  const prevMonthDays = new Date(year, month, 0).getDate();
+  const today = new Date();
+  const cells = [];
+
+  for (let i = firstDow - 1; i >= 0; i--) {
+    const pd = new Date(year, month - 1, prevMonthDays - i);
+    const key = `${pd.getFullYear()}-${pad2(pd.getMonth() + 1)}-${pad2(pd.getDate())}`;
+    cells.push(`<button type="button" class="dt-day muted" data-act="dtday" data-d="${key}">${pd.getDate()}</button>`);
+  }
+  for (let d = 1; d <= maxDay; d++) {
+    const key = `${year}-${pad2(month + 1)}-${pad2(d)}`;
+    const isToday = year === today.getFullYear() && month === today.getMonth() && d === today.getDate();
+    const isSel = d === dtState.day;
+    cells.push(`<button type="button" class="dt-day${isToday ? ' today' : ''}${isSel ? ' sel' : ''}" data-act="dtday" data-d="${key}" aria-pressed="${isSel}">${d}</button>`);
+  }
+  const rem = (7 - (cells.length % 7)) % 7;
+  for (let d = 1; d <= rem; d++) {
+    const nd = new Date(year, month + 1, d);
+    const key = `${nd.getFullYear()}-${pad2(nd.getMonth() + 1)}-${pad2(nd.getDate())}`;
+    cells.push(`<button type="button" class="dt-day muted" data-act="dtday" data-d="${key}">${nd.getDate()}</button>`);
+  }
+  $('#dtDays').innerHTML = cells.join('');
+
+  initDtSelects();
+  $('#dtHour').value = String(hour);
+  $('#dtMin').value = String(min);
+  const chosen = new Date(year, month, dtState.day, hour, min);
+  $('#dtPreview').textContent = `${dtf.format(chosen)} · ${pad2(hour)}:${pad2(min)}`;
+}
+function openDtPicker() {
+  const inp = $('#fJadwal');
+  const raw = inp ? inp.value : '';
+  const d = raw ? new Date(raw) : defaultDate();
+  const base = isNaN(d.getTime()) ? defaultDate() : d;
+  dtState = {
+    year: base.getFullYear(),
+    month: base.getMonth(),
+    day: base.getDate(),
+    hour: base.getHours(),
+    min: base.getMinutes()
+  };
+  renderDtPicker();
+  $('#dtScrim').hidden = false;
+}
+function closeDtPicker() {
+  const s = $('#dtScrim');
+  if (s) s.hidden = true;
+}
+
+// ---------- video player & file manager ----------
+function revokePlayerUrl() {
+  if (playerUrl) { URL.revokeObjectURL(playerUrl); playerUrl = null; }
+}
+async function openPlayer(id) {
+  const v = get(id); if (!v) return;
+  playerCur = id;
+  revokePlayerUrl();
+  $('#playerTitle').textContent = v.judul || 'Pratinjau video';
+  $('#playerMeta').textContent = v.file || 'Belum ada file video terhubung';
+  const copyBtn = $('#playerCopyName');
+  copyBtn.hidden = !v.file;
+
+  const vid = $('#playerVideo');
+  const empty = $('#playerEmpty');
+  const pickLbl = $('#playerPickLbl');
+  const openMgrBtn = $('#playerOpenMgr');
+
+  vid.pause();
+  vid.removeAttribute('src');
+  vid.load();
+  vid.hidden = true;
+  empty.hidden = true;
+
+  $('#playerScrim').hidden = false;
+
+  const rec = await getVideoFile(id);
+  if (playerCur !== id || $('#playerScrim').hidden) return;
+  if (rec && rec.blob) {
+    playerUrl = URL.createObjectURL(rec.blob);
+    vid.src = playerUrl;
+    vid.hidden = false;
+    empty.hidden = true;
+    pickLbl.textContent = 'Ganti file video';
+    const info = [rec.name || v.file, formatBytes(rec.size || rec.blob.size)].filter(Boolean).join(' · ');
+    $('#playerMeta').textContent = info;
+    openMgrBtn.querySelector('span').textContent = 'Buka di File Manager';
+    vid.play().catch(() => {});
+  } else {
+    empty.hidden = false;
+    $('#playerEmptyTitle').textContent = v.file ? 'File video belum disimpan lokal' : 'Belum ada file video';
+    $('#playerEmptyDesc').textContent = v.file
+      ? `Nama file tercatat: "${v.file}". Pilih file dari File Manager / galeri untuk langsung memutar dan menyimpannya di aplikasi.`
+      : 'Pilih file video dari File Manager atau galeri untuk langsung memutar dan menyimpannya di perangkat ini.';
+    pickLbl.textContent = 'Pilih dari File Manager';
+    openMgrBtn.querySelector('span').textContent = 'Cari di File Manager';
+  }
+}
+function openPlayerWithFile(file, titleText) {
+  if (!file) return;
+  playerCur = '__draft';
+  revokePlayerUrl();
+  $('#playerTitle').textContent = titleText || file.name || 'Pratinjau video';
+  $('#playerMeta').textContent = [file.name, formatBytes(file.size)].filter(Boolean).join(' · ');
+  $('#playerCopyName').hidden = !file.name;
+
+  const vid = $('#playerVideo');
+  const empty = $('#playerEmpty');
+  vid.pause();
+  playerUrl = URL.createObjectURL(file);
+  vid.src = playerUrl;
+  vid.hidden = false;
+  empty.hidden = true;
+  $('#playerPickLbl').textContent = 'Ganti file video';
+  $('#playerOpenMgr').querySelector('span').textContent = 'Buka di File Manager';
+  $('#playerScrim').hidden = false;
+  vid.play().catch(() => {});
+}
+function closePlayer() {
+  const vid = $('#playerVideo');
+  vid.pause();
+  vid.removeAttribute('src');
+  vid.load();
+  revokePlayerUrl();
+  $('#playerScrim').hidden = true;
+  playerCur = null;
+}
+async function openInFileManager(id) {
+  if (id === '__draft' && draft.videoFile) {
+    const f = draft.videoFile;
+    const fileName = f.name || 'video.mp4';
+    if (FS && Share) {
+      try {
+        const b64 = await blobToBase64(f);
+        const r = await FS.writeFile({ path: fileName, data: b64, directory: 'CACHE' });
+        await Share.share({ title: $('#fJudul')?.value.trim() || fileName, files: [r.uri] });
+      } catch (e) { toast('Tidak bisa membuka file atau dibatalkan'); }
+      return;
+    }
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [f] })) {
+        await navigator.share({ title: $('#fJudul')?.value.trim() || fileName, files: [f] });
+        return;
+      }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    const url = URL.createObjectURL(f);
+    const a = document.createElement('a');
+    a.href = url; a.download = fileName; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast(`Video disimpan ke Downloads: ${fileName}`);
+    return;
+  }
+  const v = get(id); if (!v) return;
+  if (!mediaIds.has(id)) {
+    if ($('#playerScrim').hidden) openPlayer(id);
+    $('#playerPick').click();
+    return;
+  }
+  const rec = await getVideoFile(id);
+  if (rec && rec.blob) {
+    const fileName = rec.name || v.file || `video-${id}.mp4`;
+    const mime = rec.type || rec.blob.type || 'video/mp4';
+    if (FS && Share) {
+      try {
+        const b64 = await blobToBase64(rec.blob);
+        const r = await FS.writeFile({ path: fileName, data: b64, directory: 'CACHE' });
+        await Share.share({ title: v.judul || fileName, files: [r.uri] });
+      } catch (e) { toast('Tidak bisa membuka file atau dibatalkan'); }
+      return;
+    }
+    try {
+      const f = new File([rec.blob], fileName, { type: mime });
+      if (navigator.canShare && navigator.canShare({ files: [f] })) {
+        await navigator.share({ title: v.judul || fileName, files: [f] });
+        return;
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+    const url = URL.createObjectURL(rec.blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast(`Video disimpan ke Downloads: ${fileName}`);
+    return;
+  }
+  if ($('#playerScrim').hidden) await openPlayer(id);
+  $('#playerPick').click();
+}
+
 let tt;
 function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.classList.add('on');
-  clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 2400);
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('on');
+  clearTimeout(tt);
+  tt = setTimeout(() => t.classList.remove('on'), 2400);
 }
-async function copy(text, label) {
+async function copy(text, label, triggerBtn) {
   if (!text || !text.trim()) { toast(`${label} masih kosong`); return; }
   try { await navigator.clipboard.writeText(text); }
   catch (e) {
-    const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0';
-    document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove();
+    const t = document.createElement('textarea');
+    t.value = text;
+    t.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(t);
+    t.select();
+    document.execCommand('copy');
+    t.remove();
   }
   toast(`${label} disalin`);
+  if (triggerBtn) {
+    triggerBtn.classList.add('copied');
+    const sp = triggerBtn.querySelector('span');
+    const orig = sp ? sp.textContent : null;
+    if (sp) sp.textContent = 'Disalin';
+    setTimeout(() => {
+      triggerBtn.classList.remove('copied');
+      if (sp && orig !== null) sp.textContent = orig;
+    }, 1200);
+  }
 }
-const both = v => [v.caption, v.hashtag].filter(x => x && x.trim()).join('\n\n');
+const both = v => [String(v.caption || '').trim(), normTags(v.hashtag)].filter(Boolean).join('\n\n');
+const liveFormCaption = () => both({ caption: $('#fCap')?.value || '', hashtag: $('#fTag')?.value || '' });
 
 // ---------- detail ----------
 function openDetail(id) {
-  const v = get(id); if (!v) return; cur = id;
+  const v = get(id); if (!v) return;
+  cur = id;
   const t = ts(v), has = !isNaN(t), h = remindH(v);
-  let info = '<small>Jadwal upload</small><b>Belum dijadwalkan</b>';
+  let schedHtml = '<span>Belum dijadwalkan</span>';
   if (has) {
-    info = `<small>Jadwal upload</small><b>${dtf.format(t)}, ${tf.format(t)}</b>`;
-    if (v.status === 'sudah') info += '<small>Sudah diupload, pengingat dimatikan</small>';
+    schedHtml = `<span>${dtf.format(t)}, ${tf.format(t)}</span>`;
+    if (v.status === 'sudah') schedHtml += '<small>Sudah diupload, pengingat nonaktif</small>';
     else {
-      info += `<small class="${late(v) ? 'late' : ''}">${rel(t)}</small>`;
+      schedHtml += `<small class="${late(v) ? 'late' : ''}">${rel(t)}</small>`;
       if (t > Date.now()) {
-        if (h > 0 && t - h * 3600e3 > Date.now()) info += `<small>Pengingat ${rl(h)} sebelum tayang, pukul ${tf.format(t - h * 3600e3)}</small>`;
-        else if (h > 0) info += '<small>Waktu pengingat sudah lewat, notifikasi hanya muncul saat waktu tayang</small>';
-        else info += '<small>Tanpa pengingat sebelum tayang</small>';
+        if (h > 0 && t - h * 3600e3 > Date.now()) schedHtml += `<small>Pengingat ${rl(h)} sebelum (${tf.format(t - h * 3600e3)})</small>`;
+        else if (h > 0) schedHtml += '<small>Notifikasi muncul saat waktu tayang</small>';
       }
     }
   }
+  const linkHref = safeUrl(v.link);
+  const metaParts = [v.kat ? `Kategori: ${esc(v.kat)}` : '', v.file ? `File: ${esc(v.file)}` : ''].filter(Boolean).join(' · ');
+
   openSheet(`
     <div class="grab"></div>
-    <div class="sh-head"><div><h3>${esc(v.judul)}</h3>${v.produk ? `<p>${esc(v.produk)}</p>` : ''}</div>
-      <button class="icon-btn" data-act="close" aria-label="Tutup">${I.close}</button></div>
-    <div class="seg" role="group" aria-label="Status upload">
-      <button class="siap ${v.status === 'siap' ? 'on' : ''}" data-act="setst" data-v="siap">Siap tayang</button>
-      <button class="sudah ${v.status === 'sudah' ? 'on' : ''}" data-act="setst" data-v="sudah">Sudah diupload</button>
+    <div class="sh-head">
+      <div><h3>Detail video</h3></div>
+      <button class="icon-btn" data-act="close" aria-label="Tutup">${I.close}</button>
     </div>
-    <div class="info">${info}</div>
-    <div class="fh"><b>Caption</b><button class="mini" data-act="copy" data-w="cap">${I.copy}Salin</button></div>
-    <div class="box">${v.caption ? esc(v.caption) : '<em>Belum ada caption</em>'}</div>
-    <div class="fh"><b>Hashtag</b><button class="mini" data-act="copy" data-w="tag">${I.copy}Salin</button></div>
-    <div class="box tag">${v.hashtag ? esc(v.hashtag) : '<em>Belum ada hashtag</em>'}</div>
-    ${v.link ? `<div class="fh"><b>Link produk</b><button class="mini" data-act="copy" data-w="link">${I.copy}Salin</button></div><div class="box">${esc(v.link)}</div>` : ''}
-    <button class="btn pri" data-act="copyall" data-id="${v.id}">${I.copy}Salin caption dan hashtag</button>
-    ${v.file ? `<p class="hint">File video: ${esc(v.file)}${v.kat ? `, kategori ${esc(v.kat)}` : ''}</p>` : (v.kat ? `<p class="hint">Kategori ${esc(v.kat)}</p>` : '')}
-    <div class="row2">
-      <button class="btn sec" data-act="edit" data-id="${v.id}">${I.edit}Ubah</button>
-      <button class="btn dng" data-act="del" data-id="${v.id}">${I.trash}Hapus</button>
+    <div class="sh-body">
+      <div class="detail-hero">
+        <button class="detail-cover ${mediaIds.has(v.id) ? 'has-media' : ''}" data-act="play" data-id="${v.id}" aria-label="Putar video ${esc(v.judul)}" ${safeBgUrl(v.thumb)}>
+          ${v.thumb ? '' : I.film}
+          <span class="mini-play" aria-hidden="true">${I.play}</span>
+        </button>
+        <div class="detail-info">
+          <h4>${esc(v.judul)}</h4>
+          ${v.produk ? `<p class="detail-prod">${esc(v.produk)}</p>` : '<div style="height:6px"></div>'}
+          <div class="detail-sched">${schedHtml}</div>
+        </div>
+      </div>
+
+      <div class="detail-video-bar">
+        <button class="btn pri" data-act="play" data-id="${v.id}">${I.play}<span>Lihat video</span></button>
+        <button class="btn sec" data-act="openfilemgr" data-id="${v.id}">${I.folder}<span>File Manager</span></button>
+      </div>
+
+      <div class="seg" role="group" aria-label="Status upload">
+        <button class="siap ${v.status === 'siap' ? 'on' : ''}" data-act="setst" data-v="siap">Siap tayang</button>
+        <button class="sudah ${v.status === 'sudah' ? 'on' : ''}" data-act="setst" data-v="sudah">Sudah diupload</button>
+      </div>
+
+      <div class="fh">
+        <b>Caption</b>
+        <button class="mini" data-act="copy" data-w="cap">${I.copy}<span>Salin</span></button>
+      </div>
+      <div class="box">${v.caption ? esc(v.caption) : '<em>Belum ada caption</em>'}</div>
+
+      <div class="fh">
+        <b>Hashtag</b>
+        <button class="mini" data-act="copy" data-w="tag">${I.copy}<span>Salin</span></button>
+      </div>
+      <div class="box tag">${normTags(v.hashtag) ? esc(normTags(v.hashtag)) : '<em>Belum ada hashtag</em>'}</div>
+
+      ${v.link ? `<div class="fh">
+        <b>Link produk</b>
+        <div class="fh-actions">
+          ${linkHref ? `<a class="mini" href="${esc(linkHref)}" target="_blank" rel="noopener noreferrer">${I.ext}<span>Buka</span></a>` : ''}
+          <button class="mini" data-act="copy" data-w="link">${I.copy}<span>Salin</span></button>
+        </div>
+      </div>
+      <div class="box link">${esc(v.link)}</div>` : ''}
+
+      <button class="btn pri" data-act="copyall" data-id="${v.id}">${I.copy}<span>Salin caption dan hashtag</span></button>
+      ${metaParts ? `<p class="meta-line">${metaParts}</p>` : ''}
+    </div>
+    <div class="sh-foot">
+      <button class="btn sec" data-act="edit" data-id="${v.id}">${I.edit}<span>Ubah</span></button>
+      <button class="btn dng" data-act="del" data-id="${v.id}">${I.trash}<span>Hapus</span></button>
     </div>`);
 }
 
 // ---------- form ----------
-const normTags = s => s.split(/[\s,]+/).filter(Boolean).map(t => t.startsWith('#') ? t : '#' + t).join(' ');
 function openForm(id) {
   const v = id ? get(id) : null;
   editing = v ? v.id : null;
-  draft = { thumb: v ? v.thumb || '' : '', file: v ? v.file || '' : '' };
+  draft = { thumb: v ? v.thumb || '' : '', file: v ? v.file || '' : '', videoFile: null };
   const rem = v && v.remind != null ? String(v.remind) : '';
   const ro = [['', `Ikuti pengaturan (${rl(S.set.remind)} sebelum)`], ['0', 'Tanpa pengingat'], ['0.5', '30 menit sebelum'], ['1', '1 jam sebelum'], ['2', '2 jam sebelum'], ['3', '3 jam sebelum'], ['6', '6 jam sebelum'], ['12', '12 jam sebelum'], ['24', '1 hari sebelum']];
   openSheet(`
     <div class="grab"></div>
-    <div class="sh-head"><div><h3>${v ? 'Ubah video' : 'Tambah video'}</h3></div>
-      <button class="icon-btn" data-act="close" aria-label="Tutup">${I.close}</button></div>
+    <div class="sh-head">
+      <div><h3>${v ? 'Ubah video' : 'Tambah video'}</h3></div>
+      <button class="icon-btn" data-act="close" aria-label="Tutup">${I.close}</button>
+    </div>
+    <div class="sh-body">
+      <div class="form-sec">
+        <div class="form-sec-title">Media & cover</div>
+        <div class="picker">
+          <button type="button" class="pv" id="fThumb" data-act="playdraft" aria-label="Putar video" title="Klik untuk memutar video"></button>
+          <div class="pbtns">
+            <div class="pbtns-row">
+              <label class="mini" style="cursor:pointer">${I.film.replace('width="30" height="30"', 'width="14" height="14"')}Pilih video<input type="file" id="fVideo" accept="video/*" hidden></label>
+              <label class="mini" style="cursor:pointer">Pilih cover<input type="file" id="fCover" accept="image/*" hidden></label>
+              <button class="mini" type="button" id="fClearCover" data-act="clearcover" ${draft.thumb ? '' : 'hidden'}>Hapus cover</button>
+            </div>
+            <div class="fname" id="fFile">${esc(draft.file)}</div>
+          </div>
+        </div>
+        <p class="hint">Klik cover untuk langsung memutar video. File video disimpan lokal di perangkat.</p>
+      </div>
 
-    <div class="picker">
-      <div class="pv" id="fThumb">${draft.thumb ? '' : 'Belum ada cover'}</div>
-      <div class="pbtns">
-        <label class="mini">${I.film.replace('width="38" height="38"', 'width="16" height="16"')}Pilih video<input type="file" id="fVideo" accept="video/*" hidden></label>
-        <label class="mini">Pilih gambar cover<input type="file" id="fCover" accept="image/*" hidden></label>
-        <div class="fname" id="fFile">${esc(draft.file)}</div>
+      <div class="form-sec">
+        <div class="form-sec-title">Info video</div>
+        <label class="l" for="fJudul">Judul video <small>otomatis dari nama file</small></label>
+        <input class="in" id="fJudul" value="${esc(draft.file || (v ? v.judul : ''))}" placeholder="Otomatis mengikuti nama file video" readonly>
+
+        <label class="l" for="fProduk">Nama produk <small>opsional</small></label>
+        <input class="in" id="fProduk" value="${esc(v ? v.produk : '')}" placeholder="Nama produk">
+
+        <label class="l" for="fCat">Kategori</label>
+        <select class="in" id="fCat">
+          <option value="">Tanpa kategori</option>
+          ${S.cats.map(c => `<option ${v && v.kat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+          <option value="__new">+ Kategori baru...</option>
+        </select>
+        <input class="in" id="fCatNew" placeholder="Tulis nama kategori baru" hidden style="margin-top:8px">
+      </div>
+
+      <div class="form-sec">
+        <div class="form-sec-title">Caption & link</div>
+        <label class="l" for="fCap">Caption <small id="capCount">${(v && v.caption ? v.caption.length : 0)} karakter</small></label>
+        <textarea class="in" id="fCap" placeholder="Tulis caption video">${esc(v ? v.caption : '')}</textarea>
+
+        <label class="l" for="fTag">Hashtag <small id="tagCount">${countTags(v ? v.hashtag : '')} tag · 1 baris per hashtag, # otomatis</small></label>
+        <textarea class="in" id="fTag" style="min-height:84px" placeholder="fashionanak&#10;tasanak&#10;racunshopee">${esc(rawTagsForInput(v ? v.hashtag : ''))}</textarea>
+        <div class="tag-preview" id="tagPreview" hidden></div>
+
+        <button type="button" class="btn sec" data-act="copyformcap" style="margin-top:10px">${I.copy}<span>Salin caption dan hashtag</span></button>
+
+        <label class="l" for="fLink">Link produk <small>opsional</small></label>
+        <input class="in" id="fLink" type="url" inputmode="url" value="${esc(v ? v.link : '')}" placeholder="https://s.shopee.co.id/...">
+        <button type="button" class="btn sec" data-act="copyformlink" style="margin-top:8px">${I.copy}<span>Salin link produk</span></button>
+      </div>
+
+      <div class="form-sec">
+        <div class="form-sec-title">Jadwal & pengingat</div>
+        <label class="l" for="fJadwalBtn">Tanggal dan jam upload</label>
+        <input type="hidden" id="fJadwal" value="${esc(v ? v.jadwal : toInput(defaultDate()))}">
+        <button type="button" class="in dt-trigger" id="fJadwalBtn" data-act="opendtpick" aria-haspopup="dialog">
+          ${I.cal}
+          <span></span>
+          <em>Ubah</em>
+        </button>
+        <div class="preset-row">
+          <button type="button" class="preset-btn" data-act="preset" data-d="0" data-h="19">Hari ini 19:00</button>
+          <button type="button" class="preset-btn" data-act="preset" data-d="1" data-h="12">Besok 12:00</button>
+          <button type="button" class="preset-btn" data-act="preset" data-d="1" data-h="19">Besok 19:00</button>
+        </div>
+
+        ${v ? `<div class="form-grid-2" style="margin-top:4px">
+          <div>
+            <label class="l" for="fRemind">Pengingat</label>
+            <select class="in" id="fRemind">${ro.map(([k, t]) => `<option value="${k}" ${k === rem ? 'selected' : ''}>${t}</option>`).join('')}</select>
+          </div>
+          <div>
+            <label class="l" for="fStatus">Status</label>
+            <select class="in" id="fStatus">
+              <option value="siap" ${v.status === 'siap' ? 'selected' : ''}>Siap tayang</option>
+              <option value="sudah" ${v.status === 'sudah' ? 'selected' : ''}>Sudah diupload</option>
+            </select>
+          </div>
+        </div>` : `<div style="margin-top:4px">
+          <label class="l" for="fRemind">Pengingat</label>
+          <select class="in" id="fRemind">${ro.map(([k, t]) => `<option value="${k}" ${k === rem ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        </div>
+        <div class="info-strip" style="margin-top:10px">Status awal video otomatis: <b>Siap tayang</b></div>`}
+        <p class="hint">Pengingat hanya aktif selama status video Siap tayang.</p>
       </div>
     </div>
-    <p class="hint">Video tetap ada di galeri HP. Aplikasi menyimpan cover dan nama file agar mudah dicari saat upload.</p>
-
-    <label class="l" for="fJudul">Judul video</label>
-    <input class="in" id="fJudul" value="${esc(v ? v.judul : '')}" placeholder="Contoh: G&Z Handbag Syal Hati Cream">
-    <label class="l" for="fProduk">Nama produk <small>opsional</small></label>
-    <input class="in" id="fProduk" value="${esc(v ? v.produk : '')}">
-    <label class="l" for="fBadge">Label di cover <small>opsional</small></label>
-    <input class="in" id="fBadge" value="${esc(v ? v.badge : '')}" placeholder="★ 4.9 | 10RB+ Terjual">
-
-    <label class="l" for="fCat">Kategori</label>
-    <select class="in" id="fCat">
-      <option value="">Tanpa kategori</option>
-      ${S.cats.map(c => `<option ${v && v.kat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
-      <option value="__new">Kategori baru...</option>
-    </select>
-    <input class="in" id="fCatNew" placeholder="Nama kategori baru" hidden style="margin-top:8px">
-
-    <label class="l" for="fCap">Caption</label>
-    <textarea class="in" id="fCap" placeholder="Tulis caption video">${esc(v ? v.caption : '')}</textarea>
-    <label class="l" for="fTag">Hashtag <small>pisahkan dengan spasi, tanda # otomatis</small></label>
-    <textarea class="in" id="fTag" style="min-height:70px" placeholder="fashionanak tasanak racunshopee">${esc(v ? v.hashtag : '')}</textarea>
-    <label class="l" for="fLink">Link produk <small>opsional</small></label>
-    <input class="in" id="fLink" type="url" inputmode="url" value="${esc(v ? v.link : '')}" placeholder="https://s.shopee.co.id/...">
-
-    <label class="l" for="fJadwal">Tanggal dan jam upload</label>
-    <input class="in" id="fJadwal" type="datetime-local" value="${esc(v ? v.jadwal : toInput(defaultDate()))}">
-    <label class="l" for="fRemind">Pengingat</label>
-    <select class="in" id="fRemind">${ro.map(([k, t]) => `<option value="${k}" ${k === rem ? 'selected' : ''}>${t}</option>`).join('')}</select>
-    <label class="l" for="fStatus">Status</label>
-    <select class="in" id="fStatus">
-      <option value="siap" ${!v || v.status === 'siap' ? 'selected' : ''}>Siap tayang</option>
-      <option value="sudah" ${v && v.status === 'sudah' ? 'selected' : ''}>Sudah diupload</option>
-    </select>
-    <p class="hint">Pengingat hanya berbunyi selama status Siap tayang.</p>
-
-    <button class="btn pri" data-act="saveform">Simpan</button>
-    <button class="btn sec" data-act="close">Batal</button>`);
+    <div class="sh-foot">
+      <button class="btn sec" data-act="close">Batal</button>
+      <button class="btn pri" data-act="saveform">Simpan</button>
+    </div>`);
 
   setThumbPreview();
+  syncJadwalBtn();
+  const updateTagPreview = () => {
+    const val = $('#fTag').value;
+    const formatted = normTags(val);
+    const cnt = countTags(val);
+    $('#tagCount').textContent = `${cnt} tag · 1 baris per hashtag, # otomatis`;
+    const pv = $('#tagPreview');
+    if (pv) {
+      pv.textContent = formatted;
+      pv.hidden = !formatted;
+    }
+  };
+  updateTagPreview();
   $('#fCat').onchange = e => { $('#fCatNew').hidden = e.target.value !== '__new'; if (e.target.value === '__new') $('#fCatNew').focus(); };
+  $('#fCap').oninput = e => { $('#capCount').textContent = `${e.target.value.length} karakter`; };
+  $('#fTag').oninput = updateTagPreview;
   $('#fVideo').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
-    draft.file = f.name; $('#fFile').textContent = f.name;
+    draft.file = f.name;
+    draft.videoFile = f;
+    const fj = $('#fJudul');
+    if (fj) fj.value = f.name;
+    const sizeTxt = formatBytes(f.size);
+    $('#fFile').textContent = sizeTxt ? `${f.name} · ${sizeTxt}` : f.name;
     const t = await makeThumb(f);
-    if (t) { draft.thumb = t; setThumbPreview(); } else toast('Cover tidak bisa dibuat otomatis. Pilih gambar cover.');
+    if (t) { draft.thumb = t; } else toast('Cover tidak bisa dibuat otomatis. Pilih gambar cover.');
+    setThumbPreview();
   };
   $('#fCover').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
@@ -265,15 +896,28 @@ function openForm(id) {
 }
 function setThumbPreview() {
   const el = $('#fThumb'); if (!el) return;
+  const hasVid = !!draft.videoFile || (editing != null && mediaIds.has(editing));
   el.style.backgroundImage = draft.thumb ? `url('${draft.thumb}')` : '';
-  el.textContent = draft.thumb ? '' : 'Belum ada cover';
+  el.classList.toggle('has-media', hasVid);
+  if (hasVid) {
+    el.innerHTML = `<span class="mini-play" aria-hidden="true">${I.play}</span>`;
+    el.title = 'Klik untuk memutar video';
+  } else if (draft.thumb) {
+    el.innerHTML = `<span class="mini-play" aria-hidden="true">${I.play}</span>`;
+    el.title = 'Klik untuk memilih / memutar video';
+  } else {
+    el.textContent = 'Pilih video';
+    el.title = 'Klik untuk memilih video';
+  }
+  const clr = $('#fClearCover');
+  if (clr) clr.hidden = !draft.thumb;
 }
 function coverDraw(src, w, h) {
-  const W = 300, H = 533, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const W = 320, H = 400, c = document.createElement('canvas'); c.width = W; c.height = H;
   const x = c.getContext('2d'), r = Math.max(W / w, H / h), dw = w * r, dh = h * r;
-  x.fillStyle = '#241810'; x.fillRect(0, 0, W, H);
+  x.fillStyle = '#171513'; x.fillRect(0, 0, W, H);
   x.drawImage(src, (W - dw) / 2, (H - dh) / 2, dw, dh);
-  return c.toDataURL('image/jpeg', 0.72);
+  return c.toDataURL('image/jpeg', 0.78);
 }
 function makeThumb(file) {
   return new Promise(res => {
@@ -293,62 +937,103 @@ function makeThumb(file) {
     v.onseeked = () => { try { done(coverDraw(v, v.videoWidth, v.videoHeight)); } catch (e) { done(null); } };
   });
 }
-function saveForm() {
-  const judul = $('#fJudul').value.trim();
-  if (!judul) { toast('Isi judul video dulu'); $('#fJudul').focus(); return; }
+async function saveForm() {
+  const judul = (draft.file || $('#fJudul')?.value || '').trim();
+  if (!judul) { toast('Pilih file video dulu'); return; }
   let kat = $('#fCat').value;
-  if (kat === '__new') { kat = $('#fCatNew').value.trim(); if (kat && !S.cats.includes(kat)) S.cats.push(kat); }
+  if (kat === '__new') {
+    kat = $('#fCatNew').value.trim();
+    if (kat && !S.cats.includes(kat)) S.cats.push(kat);
+  }
   const rem = $('#fRemind').value;
+  const stEl = $('#fStatus');
+  const statusVal = editing ? (stEl ? stEl.value : (get(editing)?.status || 'siap')) : 'siap';
   const o = {
-    judul, produk: $('#fProduk').value.trim(), badge: $('#fBadge').value.trim(), kat,
-    caption: $('#fCap').value.trim(), hashtag: normTags($('#fTag').value), link: $('#fLink').value.trim(),
-    jadwal: $('#fJadwal').value, remind: rem === '' ? null : +rem, status: $('#fStatus').value,
-    thumb: draft.thumb, file: draft.file
+    judul,
+    produk: $('#fProduk').value.trim(),
+    badge: '',
+    kat,
+    caption: $('#fCap').value.trim(),
+    hashtag: normTags($('#fTag').value),
+    link: $('#fLink').value.trim(),
+    jadwal: $('#fJadwal').value,
+    remind: rem === '' ? null : +rem,
+    status: statusVal,
+    thumb: draft.thumb,
+    file: draft.file
   };
+  let targetId = editing;
   if (editing) {
     const v = get(editing), was = v.status;
     Object.assign(v, o);
     if (o.status === 'sudah' && was !== 'sudah') v.uploadedAt = Date.now();
   } else {
-    S.videos.push(Object.assign({ id: S.nextId++, created: Date.now() }, o, o.status === 'sudah' ? { uploadedAt: Date.now() } : {}));
+    targetId = S.nextId++;
+    S.videos.push(Object.assign({ id: targetId, created: Date.now() }, o));
   }
-  save(); render(); closeSheet(); toast('Video tersimpan');
+  const vidFile = draft.videoFile;
+  save(); render(); closeSheet();
+  if (vidFile) {
+    const ok = await saveVideoFile(targetId, vidFile);
+    render();
+    toast(ok ? 'Video & file tersimpan' : 'Info tersimpan, file video terlalu besar untuk disimpan');
+  } else {
+    toast('Video tersimpan');
+  }
 }
 
 // ---------- pengaturan ----------
 function openSettings() {
   openSheet(`
     <div class="grab"></div>
-    <div class="sh-head"><div><h3>Pengaturan</h3></div><button class="icon-btn" data-act="close" aria-label="Tutup">${I.close}</button></div>
-    <label class="l" for="sStore">Nama toko</label>
-    <input class="in" id="sStore" value="${esc(S.set.store)}">
-    <label class="l" for="sRemind">Pengingat bawaan sebelum tayang</label>
-    <select class="in" id="sRemind">${[0.5, 1, 2, 3, 6, 12, 24].map(h => `<option value="${h}" ${S.set.remind === h ? 'selected' : ''}>${rl(h)} sebelum</option>`).join('')}</select>
-    <label class="toggle"><span>Bunyikan juga tepat saat waktu tayang</span><input type="checkbox" id="sAt" ${S.set.atTime ? 'checked' : ''}></label>
-
-    <div class="fh"><b>Notifikasi</b></div>
-    <div class="info"><small id="nStat">${native ? 'Memeriksa izin...' : 'Notifikasi hanya aktif di aplikasi Android'}</small></div>
-    <div class="row2">
-      <button class="btn sec" data-act="perm">Izinkan notifikasi</button>
-      <button class="btn sec" data-act="exact">Alarm tepat waktu</button>
+    <div class="sh-head">
+      <div><h3>Pengaturan</h3></div>
+      <button class="icon-btn" data-act="close" aria-label="Tutup">${I.close}</button>
     </div>
-    <button class="btn sec" data-act="testnotif">Tes notifikasi 5 detik</button>
+    <div class="sh-body">
+      <div class="form-sec">
+        <div class="form-sec-title">Pengingat upload</div>
+        <label class="l" for="sRemind">Pengingat bawaan sebelum tayang</label>
+        <select class="in" id="sRemind">${[0.5, 1, 2, 3, 6, 12, 24].map(h => `<option value="${h}" ${S.set.remind === h ? 'selected' : ''}>${rl(h)} sebelum</option>`).join('')}</select>
+        <label class="toggle"><span>Bunyikan juga tepat saat waktu tayang</span><input type="checkbox" id="sAt" ${S.set.atTime ? 'checked' : ''}></label>
+        <div class="info-strip" style="margin-top:10px" id="nStat">${native ? 'Memeriksa izin...' : 'Notifikasi otomatis hanya aktif di aplikasi Android'}</div>
+        ${native ? `<div class="row2">
+          <button class="btn sec" data-act="perm">Izinkan notifikasi</button>
+          <button class="btn sec" data-act="exact">Alarm tepat waktu</button>
+        </div>
+        <button class="btn sec" data-act="testnotif">Tes notifikasi 5 detik</button>` : ''}
+      </div>
 
-    <div class="fh"><b>Kategori</b></div>
-    <div class="catlist" id="catList">${catRows()}</div>
-    <div class="addrow"><input class="in" id="sNewCat" placeholder="Kategori baru"><button class="mini" data-act="addcat">Tambah</button></div>
+      <div class="form-sec">
+        <div class="form-sec-title">Kategori</div>
+        <div class="catlist" id="catList">${catRows()}</div>
+        <div class="addrow">
+          <input class="in" id="sNewCat" placeholder="Tambah kategori baru">
+          <button class="mini" data-act="addcat">Tambah</button>
+        </div>
+      </div>
 
-    <div class="fh"><b>Cadangan data</b></div>
-    <div class="row2">
-      <button class="btn sec" data-act="export">Ekspor</button>
-      <label class="btn sec" style="cursor:pointer">Impor<input type="file" id="sImport" accept=".json,application/json" hidden></label>
+      <div class="form-sec">
+        <div class="form-sec-title">Cadangan data</div>
+        <p class="hint" style="margin:0 0 8px">Ekspor semua data video ke file JSON atau pulihkan dari cadangan.</p>
+        <div class="row2">
+          <button class="btn sec" data-act="export" style="margin-top:0">Ekspor JSON</button>
+          <label class="btn sec" style="cursor:pointer;margin-top:0">Impor JSON<input type="file" id="sImport" accept=".json,application/json" hidden></label>
+        </div>
+      </div>
+      <p class="ver">Bank Video Affiliate versi ${VER}</p>
     </div>
-    <button class="btn pri" data-act="savesettings">Simpan pengaturan</button>
-    <p class="ver">Bank Video Affiliate versi ${VER}</p>`);
+    <div class="sh-foot">
+      <button class="btn sec" data-act="close">Tutup</button>
+      <button class="btn pri" data-act="savesettings">Simpan pengaturan</button>
+    </div>`);
   $('#sImport').onchange = importData;
+  $('#sNewCat').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); document.querySelector('[data-act="addcat"]').click(); } };
   notifStatus();
 }
-const catRows = () => S.cats.length ? S.cats.map((c, i) => `<div class="catrow"><span>${esc(c)}</span><button data-act="delcat" data-i="${i}" aria-label="Hapus ${esc(c)}">${I.trash}</button></div>`).join('') : '<p class="hint">Belum ada kategori</p>';
+const catRows = () => S.cats.length
+  ? S.cats.map((c, i) => `<div class="catrow"><span>${esc(c)}</span><button data-act="delcat" data-i="${i}" aria-label="Hapus ${esc(c)}">${I.trash}</button></div>`).join('')
+  : '<p class="hint">Belum ada kategori</p>';
 async function notifStatus() {
   if (!LN) return;
   try {
@@ -358,7 +1043,8 @@ async function notifStatus() {
   } catch (e) {}
 }
 function saveSettings() {
-  S.set.store = $('#sStore').value.trim(); S.set.remind = +$('#sRemind').value; S.set.atTime = $('#sAt').checked;
+  S.set.remind = +$('#sRemind').value;
+  S.set.atTime = $('#sAt').checked;
   save(); render(); closeSheet(); toast('Pengaturan tersimpan');
 }
 async function testNotif() {
@@ -371,7 +1057,7 @@ async function testNotif() {
   } catch (e) { toast('Gagal menjadwalkan notifikasi tes'); }
 }
 async function exportData() {
-  const json = JSON.stringify(S), name = `cadangan-video-affiliate-${new Date().toISOString().slice(0, 10)}.json`;
+  const json = JSON.stringify(S, null, 2), name = `cadangan-video-affiliate-${new Date().toISOString().slice(0, 10)}.json`;
   if (FS && Share) {
     try {
       const r = await FS.writeFile({ path: name, data: json, directory: 'CACHE', encoding: 'utf8' });
@@ -379,7 +1065,11 @@ async function exportData() {
     } catch (e) { toast('Cadangan dibatalkan atau gagal'); }
     return;
   }
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' })); a.download = name; a.click();
+  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('File cadangan diunduh');
 }
 function importData(e) {
   const f = e.target.files[0]; if (!f) return;
@@ -388,10 +1078,17 @@ function importData(e) {
     try {
       const d = JSON.parse(r.result);
       if (!d || !Array.isArray(d.videos)) throw 0;
-      if (!confirm(`Ganti semua data dengan cadangan ini (${d.videos.length} video)?`)) return;
-      S = Object.assign(def(), d, { set: Object.assign(def().set, d.set || {}) });
-      save(); render(); closeSheet(); toast('Cadangan dipulihkan');
+      askConfirm({
+        title: 'Pulihkan cadangan?',
+        message: `Semua data saat ini akan diganti dengan cadangan ini (${d.videos.length} video).`,
+        confirmLabel: 'Pulihkan',
+        onConfirm: () => {
+          S = normalizeState(d);
+          save(); render(); closeSheet(); toast('Cadangan dipulihkan');
+        }
+      });
     } catch (x) { toast('File cadangan tidak valid'); }
+    e.target.value = '';
   };
   r.readAsText(f);
 }
@@ -435,34 +1132,191 @@ document.addEventListener('click', async e => {
   switch (a) {
     case 'add': openForm(null); break;
     case 'open': openDetail(id); break;
+    case 'play': e.stopPropagation(); openPlayer(id); break;
+    case 'playdraft': {
+      e.stopPropagation();
+      const titleText = draft.file || $('#fJudul')?.value.trim() || 'Pratinjau video';
+      if (draft.videoFile) openPlayerWithFile(draft.videoFile, titleText);
+      else if (editing != null && mediaIds.has(editing)) openPlayer(editing);
+      else { const fv = $('#fVideo'); if (fv) fv.click(); }
+      break;
+    }
+    case 'closeplayer': closePlayer(); break;
+    case 'openfilemgr': e.stopPropagation(); openInFileManager(playerCur != null && b.closest('#playerScrim') ? playerCur : id); break;
+    case 'copyplayercap': {
+      e.stopPropagation();
+      if (playerCur === '__draft') {
+        copy(liveFormCaption(), 'Caption dan hashtag', b);
+        break;
+      }
+      const v = get(playerCur);
+      if (v) copy(both(v), 'Caption dan hashtag', b);
+      break;
+    }
+    case 'copyplayerlink': {
+      e.stopPropagation();
+      if (playerCur === '__draft') {
+        copy($('#fLink')?.value.trim() || '', 'Link produk', b);
+        break;
+      }
+      const v = get(playerCur);
+      if (v) copy(v.link || '', 'Link produk', b);
+      break;
+    }
+    case 'copyformcap': {
+      e.stopPropagation();
+      copy(liveFormCaption(), 'Caption dan hashtag', b);
+      break;
+    }
+    case 'copyformlink': {
+      e.stopPropagation();
+      copy($('#fLink')?.value.trim() || '', 'Link produk', b);
+      break;
+    }
+    case 'copyfname': {
+      if (playerCur === '__draft' && draft.videoFile?.name) { copy(draft.videoFile.name, 'Nama file', b); break; }
+      const v = get(playerCur);
+      if (v && v.file) copy(v.file, 'Nama file', b);
+      break;
+    }
     case 'close': closeSheet(); break;
     case 'cat': V.cat = b.dataset.v; render(); break;
     case 'st': V.st = b.dataset.v; render(); break;
+    case 'view':
+      V.view = b.dataset.v === 'list' ? 'list' : 'grid';
+      try { localStorage.setItem(VIEW_KEY, V.view); } catch (x) {}
+      render();
+      break;
+    case 'clearq': V.q = ''; $('#q').value = ''; render(); $('#q').focus(); break;
+    case 'resetall':
+      e.preventDefault();
+      V.cat = 'all'; V.st = 'all'; V.q = ''; $('#q').value = ''; render();
+      break;
     case 'settings': openSettings(); break;
     case 'savesettings': saveSettings(); break;
     case 'saveform': saveForm(); break;
     case 'edit': openForm(id); break;
-    case 'copyall': { e.stopPropagation(); const v = get(id); if (v) copy(both(v), 'Caption dan hashtag'); break; }
-    case 'copy': { const v = get(cur); if (!v) break; const w = b.dataset.w;
-      copy(w === 'cap' ? v.caption : w === 'tag' ? v.hashtag : v.link, w === 'cap' ? 'Caption' : w === 'tag' ? 'Hashtag' : 'Link'); break; }
+    case 'clearcover': draft.thumb = ''; setThumbPreview(); break;
+    case 'opendtpick': openDtPicker(); break;
+    case 'closedtpick': closeDtPicker(); break;
+    case 'dtprev': {
+      dtState.month -= 1;
+      if (dtState.month < 0) { dtState.month = 11; dtState.year -= 1; }
+      renderDtPicker();
+      break;
+    }
+    case 'dtnext': {
+      dtState.month += 1;
+      if (dtState.month > 11) { dtState.month = 0; dtState.year += 1; }
+      renderDtPicker();
+      break;
+    }
+    case 'dtday': {
+      const [yy, mm, dd] = (b.dataset.d || '').split('-').map(Number);
+      if (yy && mm && dd) {
+        dtState.year = yy;
+        dtState.month = mm - 1;
+        dtState.day = dd;
+        renderDtPicker();
+      }
+      break;
+    }
+    case 'dttime': {
+      const [hh, mn] = (b.dataset.t || '19:00').split(':').map(Number);
+      dtState.hour = hh || 0;
+      dtState.min = mn || 0;
+      renderDtPicker();
+      break;
+    }
+    case 'dtclear': {
+      const inp = $('#fJadwal');
+      if (inp) inp.value = '';
+      syncJadwalBtn();
+      closeDtPicker();
+      break;
+    }
+    case 'dtsave': {
+      const inp = $('#fJadwal');
+      if (inp) {
+        inp.value = `${dtState.year}-${pad2(dtState.month + 1)}-${pad2(dtState.day)}T${pad2(dtState.hour)}:${pad2(dtState.min)}`;
+      }
+      syncJadwalBtn();
+      closeDtPicker();
+      break;
+    }
+    case 'preset': {
+      const inp = $('#fJadwal');
+      if (inp) inp.value = presetDate(+b.dataset.d, +b.dataset.h);
+      syncJadwalBtn();
+      break;
+    }
+    case 'copyall': {
+      e.stopPropagation();
+      const v = get(id);
+      if (v) copy(both(v), 'Caption dan hashtag', b);
+      break;
+    }
+    case 'copy': {
+      const v = get(cur); if (!v) break;
+      const w = b.dataset.w;
+      copy(w === 'cap' ? v.caption : w === 'tag' ? normTags(v.hashtag) : v.link, w === 'cap' ? 'Caption' : w === 'tag' ? 'Hashtag' : 'Link', b);
+      break;
+    }
+    case 'togglest': {
+      e.stopPropagation();
+      const v = get(id); if (!v) break;
+      v.status = v.status === 'sudah' ? 'siap' : 'sudah';
+      v.uploadedAt = v.status === 'sudah' ? Date.now() : null;
+      save(); render();
+      toast(v.status === 'sudah' ? 'Ditandai sudah diupload' : 'Dikembalikan ke siap tayang');
+      break;
+    }
     case 'setst': {
       const v = get(cur); if (!v || v.status === b.dataset.v) break;
       v.status = b.dataset.v; v.uploadedAt = v.status === 'sudah' ? Date.now() : null;
       save(); render(); openDetail(cur);
-      toast(v.status === 'sudah' ? 'Ditandai sudah diupload' : 'Dikembalikan ke siap tayang'); break;
+      toast(v.status === 'sudah' ? 'Ditandai sudah diupload' : 'Dikembalikan ke siap tayang');
+      break;
     }
     case 'del': {
       const v = get(id); if (!v) break;
-      if (!confirm(`Hapus "${v.judul}"?`)) break;
-      S.videos = S.videos.filter(x => x.id !== id); save(); render(); closeSheet(); toast('Video dihapus'); break;
+      askConfirm({
+        title: 'Hapus video?',
+        message: `"${v.judul}" akan dihapus permanen dari bank video.`,
+        confirmLabel: 'Hapus',
+        danger: true,
+        onConfirm: () => {
+          S.videos = S.videos.filter(x => x.id !== id);
+          deleteVideoFile(id);
+          save(); render(); closeSheet(); toast('Video dihapus');
+        }
+      });
+      break;
     }
-    case 'addcat': { const el = $('#sNewCat'), n = el.value.trim(); if (n && !S.cats.includes(n)) { S.cats.push(n); save(); render(); } el.value = ''; $('#catList').innerHTML = catRows(); break; }
+    case 'addcat': {
+      const el = $('#sNewCat'), n = el.value.trim();
+      if (n && !S.cats.includes(n)) { S.cats.push(n); save(); render(); }
+      el.value = '';
+      $('#catList').innerHTML = catRows();
+      break;
+    }
     case 'delcat': {
-      const c = S.cats[+b.dataset.i]; if (c == null) break;
-      if (!confirm(`Hapus kategori "${c}"? Video di dalamnya menjadi tanpa kategori.`)) break;
-      S.cats.splice(+b.dataset.i, 1); S.videos.forEach(v => { if (v.kat === c) v.kat = ''; });
-      if (V.cat === c) V.cat = 'all';
-      save(); render(); $('#catList').innerHTML = catRows(); break;
+      const idx = +b.dataset.i, c = S.cats[idx]; if (c == null) break;
+      askConfirm({
+        title: 'Hapus kategori?',
+        message: `Kategori "${c}" akan dihapus. Video di dalamnya tetap aman tanpa kategori.`,
+        confirmLabel: 'Hapus',
+        danger: true,
+        onConfirm: () => {
+          S.cats.splice(idx, 1);
+          S.videos.forEach(v => { if (v.kat === c) v.kat = ''; });
+          if (V.cat === c) V.cat = 'all';
+          save(); render();
+          const cl = $('#catList'); if (cl) cl.innerHTML = catRows();
+          toast('Kategori dihapus');
+        }
+      });
+      break;
     }
     case 'perm': if (!LN) { toast('Hanya tersedia di aplikasi Android'); break; } try { await LN.requestPermissions(); } catch (x) {} notifStatus(); break;
     case 'exact': if (!LN) { toast('Hanya tersedia di aplikasi Android'); break; } try { await LN.changeExactNotificationSetting(); } catch (x) {} notifStatus(); break;
@@ -470,13 +1324,74 @@ document.addEventListener('click', async e => {
     case 'export': exportData(); break;
   }
 });
+
 $('#q').addEventListener('input', e => { V.q = e.target.value; render(); });
+$('#sort').addEventListener('change', e => { V.sort = e.target.value; render(); });
+$('#confirmCancel').addEventListener('click', closeConfirm);
+$('#confirmOk').addEventListener('click', () => {
+  const fn = confirmCb;
+  closeConfirm();
+  if (fn) fn();
+});
+$('#confirmScrim').addEventListener('click', e => { if (e.target.id === 'confirmScrim') closeConfirm(); });
+$('#playerScrim').addEventListener('click', e => { if (e.target.id === 'playerScrim') closePlayer(); });
+$('#playerPick').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f || playerCur == null) return;
+  if (playerCur === '__draft') {
+    draft.file = f.name;
+    draft.videoFile = f;
+    const fj = $('#fJudul');
+    if (fj) fj.value = f.name;
+    const ff = $('#fFile');
+    if (ff) ff.textContent = formatBytes(f.size) ? `${f.name} · ${formatBytes(f.size)}` : f.name;
+    const t = await makeThumb(f);
+    if (t) draft.thumb = t;
+    setThumbPreview();
+    openPlayerWithFile(f, f.name);
+    return;
+  }
+  const v = get(playerCur);
+  if (!v) return;
+  v.file = f.name;
+  v.judul = f.name;
+  const saved = await saveVideoFile(playerCur, f);
+  if (!v.thumb) {
+    const t = await makeThumb(f);
+    if (t) v.thumb = t;
+  }
+  save(); render();
+  if (sheetOpen && cur === playerCur) openDetail(playerCur);
+  await openPlayer(playerCur);
+  toast(saved ? 'Video disimpan & siap diputar' : 'Gagal menyimpan file video lokal');
+});
+$('#dtScrim').addEventListener('click', e => { if (e.target.id === 'dtScrim') closeDtPicker(); });
+$('#dtHour').addEventListener('change', e => { dtState.hour = +e.target.value || 0; renderDtPicker(); });
+$('#dtMin').addEventListener('change', e => { dtState.min = +e.target.value || 0; renderDtPicker(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (!$('#confirmScrim').hidden) closeConfirm();
+    else if (!$('#dtScrim').hidden) closeDtPicker();
+    else if (!$('#playerScrim').hidden) closePlayer();
+    else if (sheetOpen) closeSheet();
+  }
+});
 
 if (AppP) {
-  AppP.addListener('backButton', () => { if (sheetOpen) closeSheet(); else AppP.exitApp(); });
+  AppP.addListener('backButton', () => {
+    if (!$('#confirmScrim').hidden) closeConfirm();
+    else if (!$('#dtScrim').hidden) closeDtPicker();
+    else if (!$('#playerScrim').hidden) closePlayer();
+    else if (sheetOpen) closeSheet();
+    else AppP.exitApp();
+  });
   AppP.addListener('appStateChange', s => { if (s.isActive) { render(); syncNotifs(); } });
 }
 setInterval(() => { if (!document.hidden) render(); }, 60000);
+const verEl = $('#appVer');
+if (verEl) verEl.textContent = `v${VER}`;
 render();
+hydrateMediaIds();
 initNotif();
 })();
