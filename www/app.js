@@ -42,7 +42,8 @@ const I = {
 const Cap = window.Capacitor || {};
 const native = !!(Cap.isNativePlatform && Cap.isNativePlatform());
 const P = native ? (Cap.Plugins || {}) : {};
-const LN = P.LocalNotifications, AppP = P.App, FS = P.Filesystem, Share = P.Share;
+const LN = P.LocalNotifications, AppP = P.App, FS = P.Filesystem, Share = P.Share, FolderSync = P.FolderSync;
+const hasNativeFolderSync = () => !!(native && FolderSync && typeof FolderSync.pickFolder === 'function');
 
 const SAMPLE_CATS = new Set(['Fashion Anak', 'Tas Wanita', 'Tas Anak']);
 const def = () => ({
@@ -87,6 +88,7 @@ const V = { cat: 'all', st: 'all', q: '', sort: 'schedule', view: savedView };
 let cur = null, editing = null, draft = {}, sheetOpen = false, confirmCb = null;
 let playerCur = null, playerUrl = null;
 const mediaIds = new Set();
+const hasMedia = v => !!v && (mediaIds.has(v.id) || !!(native && v.localUri && typeof Cap.convertFileSrc === 'function'));
 const get = id => S.videos.find(v => v.id === id);
 
 // ---------- indexeddb media ----------
@@ -153,7 +155,12 @@ async function copyVideoFile(srcId, destId) {
     return true;
   } catch (e) { return false; }
 }
-async function deleteVideoFile(id) {
+async function deleteVideoFile(id, localPath = '') {
+  const v = get(id);
+  const pathToDel = localPath || (v && v.localPath) || '';
+  if (pathToDel && hasNativeFolderSync()) {
+    try { await FolderSync.deleteLocalFile({ path: pathToDel }); } catch (e) {}
+  }
   mediaIds.delete(id);
   try {
     const db = await openMediaDB();
@@ -215,7 +222,7 @@ function pruneExpiredUploaded(showToast = false) {
   if (!expired.length) return 0;
   const expIds = new Set(expired.map(v => v.id));
   S.videos = S.videos.filter(v => !expIds.has(v.id));
-  expired.forEach(v => deleteVideoFile(v.id));
+  expired.forEach(v => deleteVideoFile(v.id, v.localPath || ''));
   if (sheetOpen && cur != null && expIds.has(cur)) closeSheet();
   if (!$('#playerScrim').hidden && playerCur != null && playerCur !== '__draft' && expIds.has(playerCur)) closePlayer();
   save();
@@ -348,7 +355,7 @@ function cardGrid(v) {
   const subCls = v.status === 'sudah' ? 'ok' : (late(v) ? 'late' : '');
   const kicker = v.kat || '';
   const isDone = v.status === 'sudah';
-  const hasVid = mediaIds.has(v.id);
+  const hasVid = hasMedia(v);
   return `<article class="card" data-act="open" data-id="${v.id}">
     <div class="thumb" data-act="play" data-id="${v.id}" role="button" tabindex="0" aria-label="Putar video ${esc(v.judul)}" ${safeBgUrl(v.thumb)}>
       ${v.thumb ? '' : `<div class="noimg">${I.film}</div>`}
@@ -376,7 +383,7 @@ function cardList(v) {
   const when = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
   const subRel = has && v.status === 'siap' ? rel(t) : '';
   const isDone = v.status === 'sudah';
-  const hasVid = mediaIds.has(v.id);
+  const hasVid = hasMedia(v);
   const metaParts = [
     `<span class="row-st ${st.cls}">${st.text}</span>`,
     v.kat ? `<span>${esc(v.kat)}</span>` : '',
@@ -608,6 +615,7 @@ async function openPlayer(id) {
   const pickLbl = $('#playerPickLbl');
   const openMgrBtn = $('#playerOpenMgr');
 
+  vid.onerror = null;
   vid.pause();
   vid.removeAttribute('src');
   vid.load();
@@ -615,6 +623,30 @@ async function openPlayer(id) {
   empty.hidden = true;
 
   $('#playerScrim').hidden = false;
+
+  if (native && v.localUri && typeof Cap.convertFileSrc === 'function') {
+    const showMissingLocal = () => {
+      if (playerCur !== id || $('#playerScrim').hidden) return;
+      vid.hidden = true;
+      empty.hidden = false;
+      $('#playerEmptyTitle').textContent = 'File video tidak ditemukan di perangkat';
+      $('#playerEmptyDesc').textContent = v.file
+        ? `Nama file tercatat: "${v.file}". Sinkronkan ulang folder atau pilih file dari File Manager.`
+        : 'Pilih file video dari File Manager untuk memutar dan menyimpannya.';
+      pickLbl.textContent = 'Pilih dari File Manager';
+      openMgrBtn.querySelector('span').textContent = 'Cari di File Manager';
+    };
+    vid.onerror = showMissingLocal;
+    vid.src = Cap.convertFileSrc(v.localUri);
+    vid.hidden = false;
+    empty.hidden = true;
+    pickLbl.textContent = 'Ganti file video';
+    const info = [v.file, formatBytes(v.localSize)].filter(Boolean).join(' · ');
+    $('#playerMeta').textContent = info || 'Video tersimpan lokal';
+    openMgrBtn.querySelector('span').textContent = 'Buka di File Manager';
+    vid.play().catch(() => {});
+    return;
+  }
 
   const rec = await getVideoFile(id);
   if (playerCur !== id || $('#playerScrim').hidden) return;
@@ -648,6 +680,7 @@ function openPlayerWithFile(file, titleText) {
 
   const vid = $('#playerVideo');
   const empty = $('#playerEmpty');
+  vid.onerror = null;
   vid.pause();
   playerUrl = URL.createObjectURL(file);
   vid.src = playerUrl;
@@ -660,6 +693,7 @@ function openPlayerWithFile(file, titleText) {
 }
 function closePlayer() {
   const vid = $('#playerVideo');
+  vid.onerror = null;
   vid.pause();
   vid.removeAttribute('src');
   vid.load();
@@ -693,9 +727,15 @@ async function openInFileManager(id) {
     return;
   }
   const v = get(id); if (!v) return;
-  if (!mediaIds.has(id)) {
+  if (!hasMedia(v)) {
     if ($('#playerScrim').hidden) openPlayer(id);
     $('#playerPick').click();
+    return;
+  }
+  if (native && v.localUri && Share) {
+    try {
+      await Share.share({ title: v.judul || v.file || 'Video', files: [v.localUri] });
+    } catch (e) { toast('Tidak bisa membuka file atau dibatalkan'); }
     return;
   }
   const rec = await getVideoFile(id);
@@ -802,7 +842,7 @@ function openDetail(id) {
     </div>
     <div class="sh-body">
       <div class="detail-hero">
-        <button class="detail-cover ${mediaIds.has(v.id) ? 'has-media' : ''}" data-act="play" data-id="${v.id}" aria-label="Putar video ${esc(v.judul)}" ${safeBgUrl(v.thumb)}>
+        <button class="detail-cover ${hasMedia(v) ? 'has-media' : ''}" data-act="play" data-id="${v.id}" aria-label="Putar video ${esc(v.judul)}" ${safeBgUrl(v.thumb)}>
           ${v.thumb ? '' : I.film}
           <span class="mini-play" aria-hidden="true">${I.play}</span>
         </button>
@@ -1092,7 +1132,7 @@ function openForm(id) {
 }
 function setThumbPreview() {
   const el = $('#fThumb'); if (!el) return;
-  const hasVid = !!draft.videoFile || (editing != null && mediaIds.has(editing));
+  const hasVid = !!draft.videoFile || (editing != null && hasMedia(get(editing)));
   el.style.backgroundImage = draft.thumb ? `url('${draft.thumb}')` : '';
   el.classList.toggle('has-media', hasVid);
   if (hasVid) {
@@ -1203,7 +1243,20 @@ async function duplicateSchedule(id) {
     file: v.file || ''
   });
   save();
-  if (mediaIds.has(id)) await copyVideoFile(id, newId);
+  if (native && v.localPath && hasNativeFolderSync()) {
+    try {
+      const r = await FolderSync.copyLocalFile({ srcPath: v.localPath, id: String(newId) });
+      const nv = get(newId);
+      if (nv && r && r.uri) {
+        nv.localUri = r.uri;
+        nv.localPath = r.path;
+        nv.localSize = r.size || v.localSize || 0;
+        save();
+      }
+    } catch (e) {}
+  } else if (mediaIds.has(id)) {
+    await copyVideoFile(id, newId);
+  }
   render();
   openForm(newId);
   toast('Jadwal diduplikat (+1 hari). Ubah tanggal jika perlu.');
@@ -1303,7 +1356,7 @@ async function exportData() {
 }
 function linkMediaStatusText() {
   if (!S.videos.length) return 'Belum ada data video';
-  const unlinked = S.videos.filter(v => !mediaIds.has(v.id)).length;
+  const unlinked = S.videos.filter(v => !hasMedia(v)).length;
   if (!unlinked) return 'Semua video sudah terhubung & siap diputar';
   return `${unlinked} dari ${S.videos.length} video belum terhubung file lokal`;
 }
@@ -1328,7 +1381,7 @@ async function collectDirVideos(dirHandle, out = [], relDir = '') {
   return out;
 }
 function folderMatchCount(files) {
-  const targets = S.videos.filter(v => !mediaIds.has(v.id));
+  const targets = S.videos.filter(v => !hasMedia(v));
   if (!targets.length) return 0;
   const exactSet = new Set();
   const stemCounts = new Map();
@@ -1404,7 +1457,7 @@ function renderFolderGroups() {
 const inIframe = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
 const isAndroidUA = /Android/i.test(navigator.userAgent || '');
 let dirPickerBlocked = false;
-const canUseShowDirPicker = () => !native && !inIframe && !isAndroidUA && !dirPickerBlocked && typeof window.showDirectoryPicker === 'function';
+const canUseShowDirPicker = () => hasNativeFolderSync() || (!native && !inIframe && !isAndroidUA && !dirPickerBlocked && typeof window.showDirectoryPicker === 'function');
 function setFolderScanMsg(text, isErr = false) {
   const el = $('#folderScanMsg');
   if (!el) return;
@@ -1427,25 +1480,26 @@ function syncFolderPickerMode() {
   const useApi = canUseShowDirPicker();
   btnApi.hidden = !useApi;
   lblDir.hidden = useApi;
-  if (native) {
+  lblMulti.className = 'btn sec';
+  lblMulti.style.marginTop = '8px';
+  lblDir.className = 'btn pri';
+  lblDir.style.marginTop = '16px';
+  const body = $('#folderStagePick');
+  if (body && lblDir.compareDocumentPosition(lblMulti) & Node.DOCUMENT_POSITION_PRECEDING) {
+    body.insertBefore(lblDir, lblMulti);
+  }
+  if (hasNativeFolderSync()) {
+    if (desc) desc.textContent = 'Pilih 1 folder penuh langsung dari File Manager Android. Aplikasi otomatis memindai folder / subfolder yang berisi video.';
+  } else if (native) {
     lblMulti.className = 'btn pri';
     lblMulti.style.marginTop = '16px';
     lblDir.className = 'btn sec';
     lblDir.style.marginTop = '8px';
-    const body = $('#folderStagePick');
     if (body && lblMulti.compareDocumentPosition(lblDir) & Node.DOCUMENT_POSITION_PRECEDING) {
       body.insertBefore(lblMulti, lblDir);
     }
     if (desc) desc.textContent = 'Di aplikasi Android, pilih beberapa video sekaligus dari folder Anda agar langsung dicocokkan otomatis. Anda juga bisa mencoba pemilih folder di bawahnya.';
   } else {
-    lblMulti.className = 'btn sec';
-    lblMulti.style.marginTop = '8px';
-    lblDir.className = 'btn pri';
-    lblDir.style.marginTop = '16px';
-    const body = $('#folderStagePick');
-    if (body && lblDir.compareDocumentPosition(lblMulti) & Node.DOCUMENT_POSITION_PRECEDING) {
-      body.insertBefore(lblDir, lblMulti);
-    }
     if (desc) desc.textContent = 'Pilih folder utama yang berisi video Anda. Aplikasi otomatis memindai folder / subfolder yang ada videonya untuk disinkronkan.';
   }
 }
@@ -1462,7 +1516,7 @@ function showFolderStage(stage) {
 }
 function openFolderModal() {
   if (!S.videos.length) { toast('Belum ada data video untuk disinkronkan'); return; }
-  const unlinked = S.videos.filter(v => !mediaIds.has(v.id)).length;
+  const unlinked = S.videos.filter(v => !hasMedia(v)).length;
   if (!unlinked) { toast('Semua video sudah tersinkron & siap diputar'); return; }
   setFolderScanMsg('');
   syncFolderPickerMode();
@@ -1479,6 +1533,44 @@ function syncFolder() {
 }
 async function pickFolderDirectory() {
   setFolderScanMsg('');
+  if (hasNativeFolderSync()) {
+    try {
+      setFolderScanMsg('Membuka File Manager Android & memindai folder...');
+      const res = await FolderSync.pickFolder();
+      if (!res || res.cancelled) {
+        setFolderScanMsg('');
+        return;
+      }
+      const entries = [];
+      for (const grp of (res.folders || [])) {
+        for (const f of (grp.files || [])) {
+          entries.push({
+            folder: grp.name || res.rootName || 'Folder terpilih',
+            file: {
+              name: f.name || 'video.mp4',
+              type: f.mimeType || 'video/mp4',
+              size: f.size || 0,
+              nativeUri: f.uri || ''
+            }
+          });
+        }
+      }
+      if (!entries.length) {
+        setFolderScanMsg('Tidak ditemukan file video di folder tersebut. Coba pilih folder lain.', true);
+        toast('Tidak ditemukan file video di folder tersebut');
+        return;
+      }
+      setFolderScanMsg('');
+      scannedFolders = buildFolderGroups(entries);
+      renderFolderGroups();
+      showFolderStage('list');
+      return;
+    } catch (err) {
+      setFolderScanMsg('Gagal membuka folder di File Manager Android. Coba pilih folder lain atau gunakan "Pilih beberapa file video".', true);
+      toast('Gagal membuka File Manager Android');
+      return;
+    }
+  }
   if (!canUseShowDirPicker()) {
     syncFolderPickerMode();
     return;
@@ -1531,7 +1623,7 @@ async function batchMatchVideos(fileList) {
       else byStem.set(stem, null); // ambigu, jangan asal cocokkan
     }
   }
-  const targets = S.videos.filter(v => !mediaIds.has(v.id));
+  const targets = S.videos.filter(v => !hasMedia(v));
   if (!targets.length) {
     toast('Semua video sudah tersinkron');
     return;
@@ -1553,20 +1645,39 @@ async function batchMatchVideos(fileList) {
       }
     }
     if (!hit) continue;
-    const ok = await saveVideoFile(v.id, hit);
-    if (!ok) continue;
-    matched++;
-    if (!v.file) { v.file = hit.name; dirty = true; }
-    if (!v.thumb) {
-      const th = await makeThumb(hit);
-      if (th) { v.thumb = th; dirty = true; }
+    if (hit.nativeUri && hasNativeFolderSync()) {
+      try {
+        const r = await FolderSync.copyToLocal({ sourceUri: hit.nativeUri, id: String(v.id), fileName: hit.name });
+        if (!r || !r.uri) continue;
+        v.localUri = r.uri;
+        v.localPath = r.path || '';
+        v.localSize = r.size || hit.size || 0;
+        dirty = true;
+        matched++;
+        if (!v.file) { v.file = hit.name; dirty = true; }
+        if (!v.thumb) {
+          try {
+            const tr = await FolderSync.makeThumb({ uri: r.uri });
+            if (tr && tr.dataUrl) { v.thumb = tr.dataUrl; dirty = true; }
+          } catch (e) {}
+        }
+      } catch (e) { continue; }
+    } else {
+      const ok = await saveVideoFile(v.id, hit);
+      if (!ok) continue;
+      matched++;
+      if (!v.file) { v.file = hit.name; dirty = true; }
+      if (!v.thumb) {
+        const th = await makeThumb(hit);
+        if (th) { v.thumb = th; dirty = true; }
+      }
     }
   }
   if (dirty) save();
   render();
   const stEl = $('#linkMediaStat');
   if (stEl) stEl.textContent = linkMediaStatusText();
-  const remaining = S.videos.filter(v => !mediaIds.has(v.id)).length;
+  const remaining = S.videos.filter(v => !hasMedia(v)).length;
   if (!matched) toast('Tidak ada nama file video yang cocok di folder ini');
   else if (remaining > 0) toast(`${matched} video disinkronkan · ${remaining} belum ditemukan`);
   else toast(`${matched} video berhasil disinkronkan & siap diputar`);
@@ -1585,9 +1696,10 @@ function importData(e) {
         onConfirm: () => {
           scannedFolders = [];
           S = normalizeState(d);
+          S.videos.forEach(v => { delete v.localUri; delete v.localPath; delete v.localSize; });
           pruneExpiredUploaded(false);
           save(); render(); closeSheet();
-          const unlinked = S.videos.filter(v => !mediaIds.has(v.id)).length;
+          const unlinked = S.videos.filter(v => !hasMedia(v)).length;
           if (unlinked > 0) {
             askConfirm({
               title: 'Sinkronkan folder video?',
@@ -1654,7 +1766,7 @@ document.addEventListener('click', async e => {
       e.stopPropagation();
       const titleText = draft.file || $('#fJudul')?.value.trim() || 'Pratinjau video';
       if (draft.videoFile) openPlayerWithFile(draft.videoFile, titleText);
-      else if (editing != null && mediaIds.has(editing)) openPlayer(editing);
+      else if (editing != null && hasMedia(get(editing))) openPlayer(editing);
       else { const fv = $('#fVideo'); if (fv) fv.click(); }
       break;
     }
@@ -1894,6 +2006,10 @@ $('#playerPick').addEventListener('change', async e => {
   }
   const v = get(playerCur);
   if (!v) return;
+  if (v.localPath && hasNativeFolderSync()) {
+    try { await FolderSync.deleteLocalFile({ path: v.localPath }); } catch (err) {}
+  }
+  delete v.localUri; delete v.localPath; delete v.localSize;
   v.file = f.name;
   v.judul = f.name;
   const saved = await saveVideoFile(playerCur, f);

@@ -2,6 +2,7 @@
 // 1. Tambah izin notifikasi
 // 2. Samakan versi APK dengan package.json & ubah nama file output menjadi kontenmanajemen.apk
 // 3. Buat icon aplikasi Android (launcher, adaptive icon, monochrome, & notifikasi) sama dengan icon di dalam aplikasi
+// 4. Tambah plugin native FolderSync (ACTION_OPEN_DOCUMENT_TREE) untuk pilih 1 folder penuh dari File Manager Android
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -265,4 +266,423 @@ for (const [folder, legacySize, fgSize] of densities) {
   writeFileEnsure(path.join(resDir, folder, 'ic_launcher_foreground.png'), renderIconPNG(fgSize, 'foreground'));
 }
 
-console.log(`Patched: versi ${pkg.version} (code ${versionCode}), output kontenmanajemen.apk, icon kamera video Android & izin notifikasi ditambahkan`);
+// ---------- 4. Plugin native FolderSync (pilih 1 folder penuh via File Manager Android) ----------
+const capCfg = fs.existsSync('capacitor.config.json')
+  ? JSON.parse(fs.readFileSync('capacitor.config.json', 'utf8'))
+  : { appId: 'com.hanszy.videoaffiliate' };
+const appPkg = String(capCfg.appId || 'com.hanszy.videoaffiliate').trim();
+const pkgDir = path.join('android', 'app', 'src', 'main', 'java', ...appPkg.split('.'));
+
+const folderSyncPluginJava = `package ${appPkg};
+
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.media.MediaMetadataRetriever;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.util.Base64;
+import androidx.activity.result.ActivityResult;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+@CapacitorPlugin(name = "FolderSync")
+public class FolderSyncPlugin extends Plugin {
+    private static final Pattern VIDEO_EXT = Pattern.compile("\\\\.(mp4|mov|m4v|mkv|webm|avi|3gp)$", Pattern.CASE_INSENSITIVE);
+    private static final int MAX_DEPTH = 12;
+
+    private static class ScanNode {
+        final String docId;
+        final String folderPath;
+        final int depth;
+
+        ScanNode(String docId, String folderPath, int depth) {
+            this.docId = docId;
+            this.folderPath = folderPath;
+            this.depth = depth;
+        }
+    }
+
+    private static boolean isVideoFile(String mime, String name) {
+        if (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/")) return true;
+        return name != null && VIDEO_EXT.matcher(name).find();
+    }
+
+    private static String safeId(String raw) {
+        if (raw == null || raw.isEmpty()) return String.valueOf(System.currentTimeMillis());
+        String s = raw.replaceAll("[^a-zA-Z0-9_-]", "");
+        return s.isEmpty() ? String.valueOf(System.currentTimeMillis()) : s;
+    }
+
+    private static String safeExt(String fileName) {
+        if (fileName == null) return "mp4";
+        int dot = fileName.lastIndexOf('.');
+        if (dot < 0 || dot == fileName.length() - 1) return "mp4";
+        String ext = fileName.substring(dot + 1).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+        if (ext.isEmpty() || ext.length() > 6) return "mp4";
+        return ext;
+    }
+
+    private File getVideosDir() {
+        File dir = new File(getContext().getFilesDir(), "videos");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private boolean isInsideVideosDir(File f) {
+        try {
+            String base = getVideosDir().getCanonicalPath() + File.separator;
+            return f.getCanonicalPath().startsWith(base);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private String queryDisplayName(ContentResolver cr, Uri docUri, String fallback) {
+        Cursor c = null;
+        try {
+            c = cr.query(docUri, new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                if (idx >= 0) {
+                    String n = c.getString(idx);
+                    if (n != null && !n.trim().isEmpty()) return n.trim();
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return fallback;
+    }
+
+    @PluginMethod
+    public void pickFolder(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        );
+        intent.putExtra("android.content.extra.SHOW_ADVANCED", true);
+        startActivityForResult(call, intent, "onFolderPicked");
+    }
+
+    @ActivityCallback
+    private void onFolderPicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK
+            || result.getData() == null
+            || result.getData().getData() == null) {
+            JSObject out = new JSObject();
+            out.put("cancelled", true);
+            call.resolve(out);
+            return;
+        }
+
+        final Uri treeUri = result.getData().getData();
+        final ContentResolver cr = getContext().getContentResolver();
+        try {
+            cr.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {}
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                    Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId);
+                    String rootName = queryDisplayName(cr, rootDocUri, "Folder terpilih");
+
+                    Map<String, List<JSObject>> folderMap = new LinkedHashMap<>();
+                    Deque<ScanNode> queue = new ArrayDeque<>();
+                    Set<String> visited = new HashSet<>();
+                    queue.add(new ScanNode(rootDocId, rootName, 0));
+                    visited.add(rootDocId);
+
+                    String[] proj = new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE
+                    };
+
+                    while (!queue.isEmpty()) {
+                        ScanNode node = queue.poll();
+                        if (node == null) continue;
+                        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, node.docId);
+                        Cursor c = null;
+                        try {
+                            c = cr.query(childrenUri, proj, null, null, null);
+                            if (c == null) continue;
+                            int idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+                            int nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                            int mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
+                            int sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
+
+                            while (c.moveToNext()) {
+                                String docId = idIdx >= 0 ? c.getString(idIdx) : null;
+                                if (docId == null || docId.isEmpty()) continue;
+                                String name = nameIdx >= 0 ? c.getString(nameIdx) : "";
+                                String mime = mimeIdx >= 0 ? c.getString(mimeIdx) : "";
+                                long size = sizeIdx >= 0 ? c.getLong(sizeIdx) : 0L;
+
+                                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                                    if (node.depth < MAX_DEPTH && !visited.contains(docId)) {
+                                        visited.add(docId);
+                                        String subName = (name == null || name.trim().isEmpty()) ? "Subfolder" : name.trim();
+                                        queue.add(new ScanNode(docId, node.folderPath + "/" + subName, node.depth + 1));
+                                    }
+                                } else if (isVideoFile(mime, name)) {
+                                    Uri fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                                    JSObject fObj = new JSObject();
+                                    fObj.put("name", name != null ? name : "video.mp4");
+                                    fObj.put("uri", fileUri.toString());
+                                    fObj.put("mimeType", mime != null && !mime.isEmpty() ? mime : "video/mp4");
+                                    fObj.put("size", size);
+                                    List<JSObject> list = folderMap.get(node.folderPath);
+                                    if (list == null) {
+                                        list = new ArrayList<>();
+                                        folderMap.put(node.folderPath, list);
+                                    }
+                                    list.add(fObj);
+                                }
+                            }
+                        } catch (Exception ignored) {
+                            // Skip subfolder yang dibatasi izin OS agar pemindaian tetap lanjut
+                        } finally {
+                            if (c != null) c.close();
+                        }
+                    }
+
+                    JSArray foldersArr = new JSArray();
+                    for (Map.Entry<String, List<JSObject>> entry : folderMap.entrySet()) {
+                        JSArray filesArr = new JSArray();
+                        for (JSObject fo : entry.getValue()) filesArr.put(fo);
+                        JSObject group = new JSObject();
+                        group.put("name", entry.getKey());
+                        group.put("files", filesArr);
+                        foldersArr.put(group);
+                    }
+
+                    JSObject out = new JSObject();
+                    out.put("cancelled", false);
+                    out.put("treeUri", treeUri.toString());
+                    out.put("rootName", rootName);
+                    out.put("folders", foldersArr);
+                    call.resolve(out);
+                } catch (Exception e) {
+                    call.reject("Gagal memindai folder: " + e.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void copyToLocal(PluginCall call) {
+        final String sourceUriStr = call.getString("sourceUri");
+        final String id = safeId(call.getString("id"));
+        final String fileName = call.getString("fileName");
+        if (sourceUriStr == null || (!sourceUriStr.startsWith("content://") && !sourceUriStr.startsWith("file://"))) {
+            call.reject("URI sumber tidak valid");
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                InputStream in = null;
+                FileOutputStream out = null;
+                try {
+                    Uri srcUri = Uri.parse(sourceUriStr);
+                    File dest = new File(getVideosDir(), "vid_" + id + "." + safeExt(fileName));
+                    in = getContext().getContentResolver().openInputStream(srcUri);
+                    if (in == null) {
+                        call.reject("Tidak bisa membuka file sumber");
+                        return;
+                    }
+                    out = new FileOutputStream(dest, false);
+                    byte[] buf = new byte[65536];
+                    long total = 0L;
+                    int read;
+                    while ((read = in.read(buf)) != -1) {
+                        out.write(buf, 0, read);
+                        total += read;
+                    }
+                    out.flush();
+                    JSObject res = new JSObject();
+                    res.put("path", dest.getAbsolutePath());
+                    res.put("uri", Uri.fromFile(dest).toString());
+                    res.put("size", total);
+                    call.resolve(res);
+                } catch (Exception e) {
+                    call.reject("Gagal menyalin video: " + e.getMessage());
+                } finally {
+                    try { if (in != null) in.close(); } catch (Exception ignored) {}
+                    try { if (out != null) out.close(); } catch (Exception ignored) {}
+                }
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void copyLocalFile(PluginCall call) {
+        final String srcPath = call.getString("srcPath");
+        final String id = safeId(call.getString("id"));
+        if (srcPath == null || srcPath.isEmpty()) {
+            call.reject("Path sumber kosong");
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                FileInputStream in = null;
+                FileOutputStream out = null;
+                try {
+                    File src = new File(srcPath);
+                    if (!isInsideVideosDir(src) || !src.exists()) {
+                        call.reject("File sumber tidak ditemukan");
+                        return;
+                    }
+                    File dest = new File(getVideosDir(), "vid_" + id + "." + safeExt(src.getName()));
+                    in = new FileInputStream(src);
+                    out = new FileOutputStream(dest, false);
+                    byte[] buf = new byte[65536];
+                    long total = 0L;
+                    int read;
+                    while ((read = in.read(buf)) != -1) {
+                        out.write(buf, 0, read);
+                        total += read;
+                    }
+                    out.flush();
+                    JSObject res = new JSObject();
+                    res.put("path", dest.getAbsolutePath());
+                    res.put("uri", Uri.fromFile(dest).toString());
+                    res.put("size", total);
+                    call.resolve(res);
+                } catch (Exception e) {
+                    call.reject("Gagal menduplikat file: " + e.getMessage());
+                } finally {
+                    try { if (in != null) in.close(); } catch (Exception ignored) {}
+                    try { if (out != null) out.close(); } catch (Exception ignored) {}
+                }
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void deleteLocalFile(PluginCall call) {
+        String rawPath = call.getString("path");
+        if (rawPath != null && !rawPath.isEmpty()) {
+            File f = new File(rawPath);
+            if (isInsideVideosDir(f) && f.exists()) {
+                f.delete();
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void makeThumb(PluginCall call) {
+        final String uriStr = call.getString("uri");
+        if (uriStr == null || uriStr.isEmpty()) {
+            call.resolve(new JSObject().put("dataUrl", ""));
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+                try {
+                    mmr.setDataSource(getContext(), Uri.parse(uriStr));
+                    Bitmap bmp = mmr.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    if (bmp == null) bmp = mmr.getFrameAtTime(0L);
+                    if (bmp == null) {
+                        call.resolve(new JSObject().put("dataUrl", ""));
+                        return;
+                    }
+                    int w = bmp.getWidth();
+                    int h = bmp.getHeight();
+                    int maxW = 360;
+                    Bitmap scaled = bmp;
+                    if (w > maxW && h > 0) {
+                        int newH = Math.max(1, Math.round((float) h * maxW / w));
+                        scaled = Bitmap.createScaledBitmap(bmp, maxW, newH, true);
+                    }
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos);
+                    String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                    if (scaled != bmp) scaled.recycle();
+                    bmp.recycle();
+                    call.resolve(new JSObject().put("dataUrl", "data:image/jpeg;base64," + b64));
+                } catch (Exception e) {
+                    call.resolve(new JSObject().put("dataUrl", ""));
+                } finally {
+                    try { mmr.release(); } catch (Exception ignored) {}
+                }
+            }
+        }).start();
+    }
+}
+`;
+
+writeFileEnsure(path.join(pkgDir, 'FolderSyncPlugin.java'), folderSyncPluginJava);
+
+const mainActPath = path.join(pkgDir, 'MainActivity.java');
+if (fs.existsSync(mainActPath)) {
+  let ma = fs.readFileSync(mainActPath, 'utf8');
+  if (!ma.includes('registerPlugin(FolderSyncPlugin.class)')) {
+    const newMainAct = `package ${appPkg};
+
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(FolderSyncPlugin.class);
+        super.onCreate(savedInstanceState);
+    }
+}
+`;
+    fs.writeFileSync(mainActPath, newMainAct);
+  }
+} else {
+  const newMainAct = `package ${appPkg};
+
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(FolderSyncPlugin.class);
+        super.onCreate(savedInstanceState);
+    }
+}
+`;
+  writeFileEnsure(mainActPath, newMainAct);
+}
+
+console.log(`Patched: versi ${pkg.version} (code ${versionCode}), output kontenmanajemen.apk, icon kamera video, izin notifikasi & plugin FolderSync ditambahkan`);
