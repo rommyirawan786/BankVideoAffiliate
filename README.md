@@ -13,7 +13,7 @@ Aplikasi manajemen video Shopee affiliate. Versi 1.0.0.
 ## Cara build APK (tanpa Android Studio)
 1. Buat repo baru di GitHub, upload seluruh isi folder ini.
 2. Buka tab Actions, jalankan workflow "Build APK" (otomatis jalan saat push ke main).
-3. Selesai, unduh artifact `BankVideoAffiliate-v...`, ekstrak, install `bankvideoaff.apk`.
+3. Selesai, unduh artifact `BankVideoAffiliate-APK`, ekstrak, install `app-debug.apk`.
 
 Setiap update: naikkan `version` di `package.json` (mis. 1.0.1), versi APK ikut berubah.
 
