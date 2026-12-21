@@ -45,5 +45,5 @@ jobs:
       - name: Unggah APK
         uses: actions/upload-artifact@v4
         with:
-          name: KontenManajemen-v${{ steps.ver.outputs.v }}
-          path: android/app/build/outputs/apk/debug/bankvideoaff.apk
+          name: kontenmanajemen
+          path: android/app/build/outputs/apk/debug/kontenmanajemen.apk

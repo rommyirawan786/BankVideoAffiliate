@@ -1,6 +1,6 @@
 // Dijalankan setelah `npx cap add android`:
 // 1. Tambah izin notifikasi
-// 2. Samakan versi APK dengan package.json & ubah nama file output menjadi bankvideoaff.apk
+// 2. Samakan versi APK dengan package.json & ubah nama file output menjadi kontenmanajemen.apk
 // 3. Buat icon aplikasi Android (launcher, adaptive icon, monochrome, & notifikasi) sama dengan icon di dalam aplikasi
 const fs = require('fs');
 const path = require('path');
@@ -26,14 +26,14 @@ for (const p of perms) {
 }
 fs.writeFileSync(manifestPath, m);
 
-// ---------- 2. Versi & nama file APK (bankvideoaff.apk) di build.gradle ----------
+// ---------- 2. Versi & nama file APK (kontenmanajemen.apk) di build.gradle ----------
 const gradlePath = path.join('android', 'app', 'build.gradle');
 let g = fs.readFileSync(gradlePath, 'utf8');
 g = g.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
      .replace(/versionName\s+"[^"]*"/, `versionName "${pkg.version}"`);
 
 function insertInsideAndroidBlock(src, snippet) {
-  if (src.includes('outputFileName = "bankvideoaff.apk"')) return src;
+  if (src.includes('outputFileName = "kontenmanajemen.apk"')) return src;
   const match = src.match(/\bandroid\s*\{/);
   if (!match) return src;
   const start = match.index + match[0].length;
@@ -53,7 +53,7 @@ function insertInsideAndroidBlock(src, snippet) {
 const apkNameSnippet = `
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            outputFileName = "bankvideoaff.apk"
+            outputFileName = "kontenmanajemen.apk"
         }
     }`;
 g = insertInsideAndroidBlock(g, apkNameSnippet);
@@ -265,4 +265,4 @@ for (const [folder, legacySize, fgSize] of densities) {
   writeFileEnsure(path.join(resDir, folder, 'ic_launcher_foreground.png'), renderIconPNG(fgSize, 'foreground'));
 }
 
-console.log(`Patched: versi ${pkg.version} (code ${versionCode}), output bankvideoaff.apk, icon kamera video Android & izin notifikasi ditambahkan`);
+console.log(`Patched: versi ${pkg.version} (code ${versionCode}), output kontenmanajemen.apk, icon kamera video Android & izin notifikasi ditambahkan`);
