@@ -26,5 +26,5 @@ app.use((req, res) => {
 });
 
 app.listen(PORT, HOST, () => {
-  console.log(`Bank Video Affiliate listening on http://${HOST}:${PORT}`);
+  console.log(`Konten Manajemen listening on http://${HOST}:${PORT}`);
 });

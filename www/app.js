@@ -1,6 +1,6 @@
 (() => {
 'use strict';
-const VER = '1.0.0';
+const VER = '1.1.0';
 const KEY = 'vam.v1';
 const VIEW_KEY = 'vam.view';
 const $ = s => document.querySelector(s);
@@ -1247,7 +1247,7 @@ function openSettings() {
         <button type="button" class="btn pri" data-act="batchlink" style="margin-top:8px">${I.folder}<span>Sinkronkan folder</span></button>
         <p class="hint">Pilih 1 folder berisi video Anda. Aplikasi otomatis membaca isi folder dan mencocokkannya sesuai nama file asli.</p>
       </div>
-      <p class="ver">Bank Video Affiliate versi ${VER}</p>
+      <p class="ver">Konten Manajemen versi ${VER}</p>
     </div>
     <div class="sh-foot">
       <button class="btn sec" data-act="close">Tutup</button>
@@ -1287,7 +1287,7 @@ async function exportData() {
   if (FS && Share) {
     try {
       const r = await FS.writeFile({ path: name, data: json, directory: 'CACHE', encoding: 'utf8' });
-      await Share.share({ title: 'Cadangan Bank Video Affiliate', files: [r.uri] });
+      await Share.share({ title: 'Cadangan Konten Manajemen', files: [r.uri] });
     } catch (e) { toast('Cadangan dibatalkan atau gagal'); }
     return;
   }

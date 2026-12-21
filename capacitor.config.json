@@ -1,6 +1,6 @@
 {
   "appId": "com.hanszy.videoaffiliate",
-  "appName": "Bank Video Affiliate",
+  "appName": "Konten Manajemen",
   "webDir": "www",
   "android": { "backgroundColor": "#111110" },
   "plugins": {
