@@ -1243,6 +1243,9 @@ function openSettings() {
           <button class="btn sec" data-act="export" style="margin-top:0">Ekspor JSON</button>
           <label class="btn sec" style="cursor:pointer;margin-top:0">Impor JSON<input type="file" id="sImport" accept=".json,application/json" hidden></label>
         </div>
+        <div class="info-strip" style="margin-top:10px" id="linkMediaStat">${linkMediaStatusText()}</div>
+        <button type="button" class="btn pri" data-act="batchlink" style="margin-top:8px">${I.folder}<span>Hubungkan banyak video</span></button>
+        <p class="hint">Pilih semua file video sekaligus dari File Manager. Aplikasi otomatis memasangkannya sesuai nama file asli.</p>
       </div>
       <p class="ver">Bank Video Affiliate versi ${VER}</p>
     </div>
@@ -1294,6 +1297,69 @@ async function exportData() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast('File cadangan diunduh');
 }
+function linkMediaStatusText() {
+  if (!S.videos.length) return 'Belum ada data video';
+  const unlinked = S.videos.filter(v => !mediaIds.has(v.id)).length;
+  if (!unlinked) return 'Semua video sudah terhubung & siap diputar';
+  return `${unlinked} dari ${S.videos.length} video belum terhubung file lokal`;
+}
+function normBaseName(name) {
+  return String(name || '').trim().toLowerCase().replace(/\.[^.]+$/, '').replace(/\s+/g, ' ');
+}
+async function batchMatchVideos(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const byExact = new Map();
+  const byStem = new Map();
+  for (const f of files) {
+    const exact = String(f.name || '').trim().toLowerCase();
+    if (exact && !byExact.has(exact)) byExact.set(exact, f);
+    const stem = normBaseName(f.name);
+    if (stem) {
+      if (!byStem.has(stem)) byStem.set(stem, f);
+      else byStem.set(stem, null); // ambigu, jangan asal cocokkan
+    }
+  }
+  const targets = S.videos.filter(v => !mediaIds.has(v.id));
+  if (!targets.length) {
+    toast('Semua video sudah terhubung');
+    return;
+  }
+  let matched = 0;
+  let dirty = false;
+  toast(`Mencocokkan ${files.length} file video...`);
+  for (const v of targets) {
+    const candidates = [v.file, v.judul].filter(Boolean);
+    let hit = null;
+    for (const c of candidates) {
+      const exact = String(c).trim().toLowerCase();
+      if (byExact.has(exact)) { hit = byExact.get(exact); break; }
+    }
+    if (!hit) {
+      for (const c of candidates) {
+        const stem = normBaseName(c);
+        if (stem && byStem.get(stem)) { hit = byStem.get(stem); break; }
+      }
+    }
+    if (!hit) continue;
+    const ok = await saveVideoFile(v.id, hit);
+    if (!ok) continue;
+    matched++;
+    if (!v.file) { v.file = hit.name; dirty = true; }
+    if (!v.thumb) {
+      const th = await makeThumb(hit);
+      if (th) { v.thumb = th; dirty = true; }
+    }
+  }
+  if (dirty) save();
+  render();
+  const stEl = $('#linkMediaStat');
+  if (stEl) stEl.textContent = linkMediaStatusText();
+  const remaining = S.videos.filter(v => !mediaIds.has(v.id)).length;
+  if (!matched) toast('Tidak ada nama file yang cocok dengan data video');
+  else if (remaining > 0) toast(`${matched} video terhubung · ${remaining} belum cocok`);
+  else toast(`${matched} video berhasil dihubungkan & siap diputar`);
+}
 function importData(e) {
   const f = e.target.files[0]; if (!f) return;
   const r = new FileReader();
@@ -1307,7 +1373,22 @@ function importData(e) {
         confirmLabel: 'Pulihkan',
         onConfirm: () => {
           S = normalizeState(d);
-          save(); render(); closeSheet(); toast('Cadangan dipulihkan');
+          pruneExpiredUploaded(false);
+          save(); render(); closeSheet();
+          const unlinked = S.videos.filter(v => !mediaIds.has(v.id)).length;
+          if (unlinked > 0) {
+            askConfirm({
+              title: 'Hubungkan file video?',
+              message: `Cadangan dipulihkan. Ada ${unlinked} video yang belum punya file lokal. Pilih semua file video sekaligus agar langsung bisa diputar.`,
+              confirmLabel: 'Pilih file video',
+              onConfirm: () => {
+                const inp = $('#batchVideosGlobal');
+                if (inp) inp.click();
+              }
+            });
+          } else {
+            toast('Cadangan dipulihkan');
+          }
         }
       });
     } catch (x) { toast('File cadangan tidak valid'); }
@@ -1560,6 +1641,11 @@ document.addEventListener('click', async e => {
     case 'exact': if (!LN) { toast('Hanya tersedia di aplikasi Android'); break; } try { await LN.changeExactNotificationSetting(); } catch (x) {} notifStatus(); break;
     case 'testnotif': testNotif(); break;
     case 'export': exportData(); break;
+    case 'batchlink': {
+      const inp = $('#batchVideosGlobal');
+      if (inp) inp.click();
+      break;
+    }
   }
 });
 
@@ -1605,6 +1691,11 @@ $('#playerPick').addEventListener('change', async e => {
   toast(saved ? 'Video disimpan & siap diputar' : 'Gagal menyimpan file video lokal');
 });
 $('#dtScrim').addEventListener('click', e => { if (e.target.id === 'dtScrim') closeDtPicker(); });
+$('#batchVideosGlobal').addEventListener('change', async e => {
+  const files = e.target.files;
+  if (files && files.length) await batchMatchVideos(files);
+  e.target.value = '';
+});
 $('#dtHour').addEventListener('change', e => { dtState.hour = +e.target.value || 0; renderDtPicker(); });
 $('#dtMin').addEventListener('change', e => { dtState.min = +e.target.value || 0; renderDtPicker(); });
 document.addEventListener('keydown', e => {
