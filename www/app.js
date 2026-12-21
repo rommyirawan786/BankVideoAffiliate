@@ -1244,8 +1244,8 @@ function openSettings() {
           <label class="btn sec" style="cursor:pointer;margin-top:0">Impor JSON<input type="file" id="sImport" accept=".json,application/json" hidden></label>
         </div>
         <div class="info-strip" style="margin-top:10px" id="linkMediaStat">${linkMediaStatusText()}</div>
-        <button type="button" class="btn pri" data-act="batchlink" style="margin-top:8px">${I.folder}<span>Hubungkan banyak video</span></button>
-        <p class="hint">Pilih semua file video sekaligus dari File Manager. Aplikasi otomatis memasangkannya sesuai nama file asli.</p>
+        <button type="button" class="btn pri" data-act="batchlink" style="margin-top:8px">${I.folder}<span>Sinkronkan folder</span></button>
+        <p class="hint">Pilih 1 folder berisi video Anda. Aplikasi otomatis membaca isi folder dan mencocokkannya sesuai nama file asli.</p>
       </div>
       <p class="ver">Bank Video Affiliate versi ${VER}</p>
     </div>
@@ -1306,9 +1306,44 @@ function linkMediaStatusText() {
 function normBaseName(name) {
   return String(name || '').trim().toLowerCase().replace(/\.[^.]+$/, '').replace(/\s+/g, ' ');
 }
+const VIDEO_EXT_RE = /\.(mp4|mov|m4v|mkv|webm|avi|3gp)$/i;
+const isVideoFile = f => !!f && ((f.type && f.type.startsWith('video/')) || VIDEO_EXT_RE.test(f.name || ''));
+async function collectDirVideos(dirHandle, out = []) {
+  for await (const entry of dirHandle.values()) {
+    if (entry.kind === 'file') {
+      try {
+        const f = await entry.getFile();
+        if (isVideoFile(f)) out.push(f);
+      } catch (e) {}
+    } else if (entry.kind === 'directory') {
+      try { await collectDirVideos(entry, out); } catch (e) {}
+    }
+  }
+  return out;
+}
+async function syncFolder() {
+  if (!S.videos.length) { toast('Belum ada data video untuk disinkronkan'); return; }
+  const unlinked = S.videos.filter(v => !mediaIds.has(v.id)).length;
+  if (!unlinked) { toast('Semua video sudah tersinkron & siap diputar'); return; }
+  if (typeof window.showDirectoryPicker === 'function') {
+    try {
+      const dir = await window.showDirectoryPicker({ mode: 'read' });
+      toast('Membaca isi folder...');
+      const files = await collectDirVideos(dir);
+      if (!files.length) { toast('Tidak ditemukan file video di folder tersebut'); return; }
+      await batchMatchVideos(files);
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      // lanjut ke fallback input folder
+    }
+  }
+  const inp = $('#batchFolderGlobal');
+  if (inp) inp.click();
+}
 async function batchMatchVideos(fileList) {
-  const files = Array.from(fileList || []);
-  if (!files.length) return;
+  const files = Array.from(fileList || []).filter(isVideoFile);
+  if (!files.length) { toast('Tidak ditemukan file video di folder tersebut'); return; }
   const byExact = new Map();
   const byStem = new Map();
   for (const f of files) {
@@ -1322,12 +1357,12 @@ async function batchMatchVideos(fileList) {
   }
   const targets = S.videos.filter(v => !mediaIds.has(v.id));
   if (!targets.length) {
-    toast('Semua video sudah terhubung');
+    toast('Semua video sudah tersinkron');
     return;
   }
   let matched = 0;
   let dirty = false;
-  toast(`Mencocokkan ${files.length} file video...`);
+  toast(`Menyinkronkan ${files.length} video dari folder...`);
   for (const v of targets) {
     const candidates = [v.file, v.judul].filter(Boolean);
     let hit = null;
@@ -1356,9 +1391,9 @@ async function batchMatchVideos(fileList) {
   const stEl = $('#linkMediaStat');
   if (stEl) stEl.textContent = linkMediaStatusText();
   const remaining = S.videos.filter(v => !mediaIds.has(v.id)).length;
-  if (!matched) toast('Tidak ada nama file yang cocok dengan data video');
-  else if (remaining > 0) toast(`${matched} video terhubung · ${remaining} belum cocok`);
-  else toast(`${matched} video berhasil dihubungkan & siap diputar`);
+  if (!matched) toast('Tidak ada nama file video yang cocok di folder ini');
+  else if (remaining > 0) toast(`${matched} video disinkronkan · ${remaining} belum ditemukan`);
+  else toast(`${matched} video berhasil disinkronkan & siap diputar`);
 }
 function importData(e) {
   const f = e.target.files[0]; if (!f) return;
@@ -1378,13 +1413,10 @@ function importData(e) {
           const unlinked = S.videos.filter(v => !mediaIds.has(v.id)).length;
           if (unlinked > 0) {
             askConfirm({
-              title: 'Hubungkan file video?',
-              message: `Cadangan dipulihkan. Ada ${unlinked} video yang belum punya file lokal. Pilih semua file video sekaligus agar langsung bisa diputar.`,
-              confirmLabel: 'Pilih file video',
-              onConfirm: () => {
-                const inp = $('#batchVideosGlobal');
-                if (inp) inp.click();
-              }
+              title: 'Sinkronkan folder video?',
+              message: `Cadangan dipulihkan. Ada ${unlinked} video yang belum punya file lokal. Pilih 1 folder berisi video Anda agar semua otomatis terhubung & siap diputar.`,
+              confirmLabel: 'Pilih folder',
+              onConfirm: () => { syncFolder(); }
             });
           } else {
             toast('Cadangan dipulihkan');
@@ -1641,11 +1673,7 @@ document.addEventListener('click', async e => {
     case 'exact': if (!LN) { toast('Hanya tersedia di aplikasi Android'); break; } try { await LN.changeExactNotificationSetting(); } catch (x) {} notifStatus(); break;
     case 'testnotif': testNotif(); break;
     case 'export': exportData(); break;
-    case 'batchlink': {
-      const inp = $('#batchVideosGlobal');
-      if (inp) inp.click();
-      break;
-    }
+    case 'batchlink': syncFolder(); break;
   }
 });
 
@@ -1691,7 +1719,7 @@ $('#playerPick').addEventListener('change', async e => {
   toast(saved ? 'Video disimpan & siap diputar' : 'Gagal menyimpan file video lokal');
 });
 $('#dtScrim').addEventListener('click', e => { if (e.target.id === 'dtScrim') closeDtPicker(); });
-$('#batchVideosGlobal').addEventListener('change', async e => {
+$('#batchFolderGlobal').addEventListener('change', async e => {
   const files = e.target.files;
   if (files && files.length) await batchMatchVideos(files);
   e.target.value = '';
