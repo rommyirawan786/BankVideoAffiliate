@@ -1,9 +1,13 @@
 {
   "name": "bank-video-affiliate",
-  "version": "1.0.1",
+  "version": "1.0.0",
   "private": true,
   "description": "Manajemen video Shopee affiliate: caption, hashtag, jadwal upload, pengingat",
   "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js && node --check www/app.js",
+    "lint": "node --check server.js && node --check www/app.js",
     "sync": "cap sync android",
     "patch": "node scripts/patch-android.js"
   },
@@ -14,6 +18,7 @@
     "@capacitor/core": "^6.2.0",
     "@capacitor/filesystem": "^6.0.2",
     "@capacitor/local-notifications": "^6.1.0",
-    "@capacitor/share": "^6.0.3"
+    "@capacitor/share": "^6.0.3",
+    "express": "^5.3.0"
   }
 }
