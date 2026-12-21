@@ -2,11 +2,11 @@
   "appId": "com.hanszy.videoaffiliate",
   "appName": "Bank Video Affiliate",
   "webDir": "www",
-  "android": { "backgroundColor": "#17110e" },
+  "android": { "backgroundColor": "#111110" },
   "plugins": {
     "LocalNotifications": {
-      "smallIcon": "ic_stat_icon_config_sample",
-      "iconColor": "#FF6B4A"
+      "smallIcon": "ic_stat_video",
+      "iconColor": "#F05A3C"
     }
   }
 }

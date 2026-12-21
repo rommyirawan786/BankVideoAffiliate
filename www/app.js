@@ -129,6 +129,28 @@ async function getVideoFile(id) {
     });
   } catch (e) { return null; }
 }
+async function copyVideoFile(srcId, destId) {
+  try {
+    const rec = await getVideoFile(srcId);
+    if (!rec || !rec.blob) return false;
+    const db = await openMediaDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE, 'readwrite');
+      tx.objectStore(MEDIA_STORE).put({
+        id: destId,
+        blob: rec.blob,
+        name: rec.name || `video-${destId}.mp4`,
+        type: rec.type || 'video/mp4',
+        size: rec.size || rec.blob.size || 0,
+        updatedAt: Date.now()
+      });
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    mediaIds.add(destId);
+    return true;
+  } catch (e) { return false; }
+}
 async function deleteVideoFile(id) {
   mediaIds.delete(id);
   try {
@@ -748,6 +770,7 @@ function openDetail(id) {
       <div class="box link">${esc(v.link)}</div>` : ''}
 
       <button class="btn pri" data-act="copyall" data-id="${v.id}">${I.copy}<span>Salin caption dan hashtag</span></button>
+      <button class="btn sec" data-act="dup" data-id="${v.id}">${I.cal}<span>Duplikat jadwal</span></button>
       ${metaParts ? `<p class="meta-line">${metaParts}</p>` : ''}
     </div>
     <div class="sh-foot">
@@ -852,6 +875,7 @@ function openForm(id) {
         </div>
         <div class="info-strip" style="margin-top:10px">Status awal video otomatis: <b>Siap tayang</b></div>`}
         <p class="hint">Pengingat hanya aktif selama status video Siap tayang.</p>
+        ${v ? `<button type="button" class="btn sec" data-act="dup" data-id="${v.id}" style="margin-top:10px">${I.cal}<span>Duplikat jadwal (+1 hari)</span></button>` : ''}
       </div>
     </div>
     <div class="sh-foot">
@@ -980,6 +1004,37 @@ async function saveForm() {
   } else {
     toast('Video tersimpan');
   }
+}
+function nextDayJadwal(jadwalStr) {
+  const base = jadwalStr ? new Date(jadwalStr) : defaultDate();
+  const d = isNaN(base.getTime()) ? defaultDate() : base;
+  if (jadwalStr && !isNaN(base.getTime())) d.setDate(d.getDate() + 1);
+  return toInput(d);
+}
+async function duplicateSchedule(id) {
+  const v = get(id); if (!v) return;
+  const newId = S.nextId++;
+  S.videos.push({
+    id: newId,
+    created: Date.now(),
+    judul: v.judul,
+    produk: v.produk || '',
+    badge: '',
+    kat: v.kat || '',
+    caption: v.caption || '',
+    hashtag: normTags(v.hashtag || ''),
+    link: v.link || '',
+    jadwal: nextDayJadwal(v.jadwal),
+    remind: v.remind == null ? null : v.remind,
+    status: 'siap',
+    thumb: v.thumb || '',
+    file: v.file || ''
+  });
+  save();
+  if (mediaIds.has(id)) await copyVideoFile(id, newId);
+  render();
+  openForm(newId);
+  toast('Jadwal diduplikat (+1 hari). Ubah tanggal jika perlu.');
 }
 
 // ---------- pengaturan ----------
@@ -1196,6 +1251,7 @@ document.addEventListener('click', async e => {
     case 'savesettings': saveSettings(); break;
     case 'saveform': saveForm(); break;
     case 'edit': openForm(id); break;
+    case 'dup': duplicateSchedule(id); break;
     case 'clearcover': draft.thumb = ''; setThumbPreview(); break;
     case 'opendtpick': openDtPicker(); break;
     case 'closedtpick': closeDtPicker(); break;
