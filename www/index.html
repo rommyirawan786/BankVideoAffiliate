@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=19">
+<link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
 <header class="topbar">
@@ -208,15 +208,20 @@
         <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
       </div>
       <b class="folder-hero-title">Pilih folder yang ada videonya</b>
-      <p class="folder-hero-desc">Buka pengelola file untuk memilih folder utama. Setelah itu Anda bisa memilih folder / subfolder mana saja yang ingin disinkronkan.</p>
-      <button type="button" class="btn pri" data-act="pickfolderdir" style="margin-top:16px">
+      <p class="folder-hero-desc" id="folderHeroDesc">Pilih folder utama yang berisi video Anda. Aplikasi otomatis memindai folder / subfolder yang ada videonya untuk disinkronkan.</p>
+      <button type="button" class="btn pri" id="btnPickFolderApi" data-act="pickfolderdir" style="margin-top:16px">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
         <span>Buka pemilih folder</span>
       </button>
-      <button type="button" class="btn sec" data-act="pickmultivid" style="margin-top:8px">
+      <label for="batchFolderGlobal" class="btn pri" id="lblPickFolderInput" style="margin-top:16px;cursor:pointer" hidden>
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+        <span>Buka pemilih folder</span>
+      </label>
+      <label for="batchMultiGlobal" class="btn sec" id="lblPickMultiVid" style="margin-top:8px;cursor:pointer">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3.5v11L16 14z" fill="currentColor" stroke="none"/></svg>
         <span>Pilih beberapa file video</span>
-      </button>
+      </label>
+      <div class="folder-scan-msg" id="folderScanMsg" hidden></div>
     </div>
 
     <div class="folder-body" id="folderStageList" hidden>
@@ -240,10 +245,11 @@
   </div>
 </div>
 
-<input type="file" id="batchFolderGlobal" webkitdirectory directory multiple hidden>
-<input type="file" id="batchMultiGlobal" accept="video/*" multiple hidden>
+<input type="file" id="batchFolderGlobal" webkitdirectory directory multiple class="sr-file">
+<input type="file" id="batchMultiGlobal" accept="video/*" multiple class="sr-file">
+<input type="file" id="emptyImportGlobal" accept=".json,application/json" class="sr-file">
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=19"></script>
+<script src="app.js?v=20"></script>
 </body>
 </html>

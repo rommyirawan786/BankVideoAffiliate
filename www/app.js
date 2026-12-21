@@ -34,6 +34,7 @@ const I = {
   play: svg('<path d="m8 5 11 7-11 7V5z" fill="currentColor" stroke="none"/>'),
   folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>'),
   cal: svg('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>'),
+  upload: svg('<path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
   film: svg('<rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3.5v11L16 14z" fill="currentColor" stroke="none"/>', 'width="30" height="30"')
 };
 
@@ -457,10 +458,13 @@ function render() {
           <div class="empty-actions"><button class="btn sec" style="width:auto;margin:0" data-act="resetall">Reset filter</button></div>`;
       }
     } else {
-      e.innerHTML = `<div class="empty-ico">${I.film}</div>
+      e.innerHTML = `<div class="empty-ico">${I.upload}</div>
         <b>Bank video masih kosong</b>
-        <p>Simpan judul, cover, caption, hashtag, dan jadwal upload agar siap salin kapan saja.</p>
-        <div class="empty-actions"><button class="btn pri" style="width:auto;margin:0" data-act="add">${I.plus}Tambah Video</button></div>`;
+        <p>Impor file cadangan JSON untuk memulihkan data dan jadwal Anda, atau tambahkan video baru.</p>
+        <div class="empty-actions">
+          <label for="emptyImportGlobal" class="btn pri" style="width:auto;margin:0;cursor:pointer">${I.upload}<span>Impor JSON</span></label>
+          <button type="button" class="btn sec" style="width:auto;margin:0" data-act="add">${I.plus}<span>Tambah Video</span></button>
+        </div>`;
     }
   }
 }
@@ -1397,6 +1401,54 @@ function renderFolderGroups() {
   `).join('');
   updateFolderSyncBtn();
 }
+const inIframe = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
+const isAndroidUA = /Android/i.test(navigator.userAgent || '');
+let dirPickerBlocked = false;
+const canUseShowDirPicker = () => !native && !inIframe && !isAndroidUA && !dirPickerBlocked && typeof window.showDirectoryPicker === 'function';
+function setFolderScanMsg(text, isErr = false) {
+  const el = $('#folderScanMsg');
+  if (!el) return;
+  if (!text) {
+    el.hidden = true;
+    el.textContent = '';
+    el.classList.remove('err');
+    return;
+  }
+  el.textContent = text;
+  el.classList.toggle('err', isErr);
+  el.hidden = false;
+}
+function syncFolderPickerMode() {
+  const btnApi = $('#btnPickFolderApi');
+  const lblDir = $('#lblPickFolderInput');
+  const lblMulti = $('#lblPickMultiVid');
+  const desc = $('#folderHeroDesc');
+  if (!btnApi || !lblDir || !lblMulti) return;
+  const useApi = canUseShowDirPicker();
+  btnApi.hidden = !useApi;
+  lblDir.hidden = useApi;
+  if (native) {
+    lblMulti.className = 'btn pri';
+    lblMulti.style.marginTop = '16px';
+    lblDir.className = 'btn sec';
+    lblDir.style.marginTop = '8px';
+    const body = $('#folderStagePick');
+    if (body && lblMulti.compareDocumentPosition(lblDir) & Node.DOCUMENT_POSITION_PRECEDING) {
+      body.insertBefore(lblMulti, lblDir);
+    }
+    if (desc) desc.textContent = 'Di aplikasi Android, pilih beberapa video sekaligus dari folder Anda agar langsung dicocokkan otomatis. Anda juga bisa mencoba pemilih folder di bawahnya.';
+  } else {
+    lblMulti.className = 'btn sec';
+    lblMulti.style.marginTop = '8px';
+    lblDir.className = 'btn pri';
+    lblDir.style.marginTop = '16px';
+    const body = $('#folderStagePick');
+    if (body && lblDir.compareDocumentPosition(lblMulti) & Node.DOCUMENT_POSITION_PRECEDING) {
+      body.insertBefore(lblDir, lblMulti);
+    }
+    if (desc) desc.textContent = 'Pilih folder utama yang berisi video Anda. Aplikasi otomatis memindai folder / subfolder yang ada videonya untuk disinkronkan.';
+  }
+}
 function showFolderStage(stage) {
   const isList = stage === 'list';
   $('#folderStagePick').hidden = isList;
@@ -1406,11 +1458,14 @@ function showFolderStage(stage) {
   $('#folderSub').textContent = isList
     ? 'Centang folder yang ingin disinkronkan'
     : 'Pilih folder mana yang berisi video Anda';
+  if (!isList) syncFolderPickerMode();
 }
 function openFolderModal() {
   if (!S.videos.length) { toast('Belum ada data video untuk disinkronkan'); return; }
   const unlinked = S.videos.filter(v => !mediaIds.has(v.id)).length;
   if (!unlinked) { toast('Semua video sudah tersinkron & siap diputar'); return; }
+  setFolderScanMsg('');
+  syncFolderPickerMode();
   if (scannedFolders.length) showFolderStage('list');
   else showFolderStage('pick');
   $('#folderScrim').hidden = false;
@@ -1423,22 +1478,34 @@ function syncFolder() {
   openFolderModal();
 }
 async function pickFolderDirectory() {
-  if (typeof window.showDirectoryPicker === 'function') {
-    try {
-      const dir = await window.showDirectoryPicker({ mode: 'read' });
-      toast('Memindai folder...');
-      const entries = await collectDirVideos(dir);
-      if (!entries.length) { toast('Tidak ditemukan file video di folder tersebut'); return; }
-      scannedFolders = buildFolderGroups(entries);
-      renderFolderGroups();
-      showFolderStage('list');
-      return;
-    } catch (err) {
-      if (err && err.name === 'AbortError') return;
-    }
+  setFolderScanMsg('');
+  if (!canUseShowDirPicker()) {
+    syncFolderPickerMode();
+    return;
   }
-  const inp = $('#batchFolderGlobal');
-  if (inp) inp.click();
+  try {
+    const dir = await window.showDirectoryPicker({ mode: 'read' });
+    setFolderScanMsg('Memindai folder dan subfolder video...');
+    const entries = await collectDirVideos(dir);
+    if (!entries.length) {
+      setFolderScanMsg('Tidak ditemukan file video di folder tersebut. Coba pilih folder lain.', true);
+      toast('Tidak ditemukan file video di folder tersebut');
+      return;
+    }
+    setFolderScanMsg('');
+    scannedFolders = buildFolderGroups(entries);
+    renderFolderGroups();
+    showFolderStage('list');
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      setFolderScanMsg('');
+      return;
+    }
+    dirPickerBlocked = true;
+    syncFolderPickerMode();
+    setFolderScanMsg('Mode folder langsung tidak tersedia di browser ini. Ketuk ulang "Buka pemilih folder" atau gunakan "Pilih beberapa file video".', true);
+    toast('Ketuk ulang "Buka pemilih folder"');
+  }
 }
 async function syncSelectedFolders() {
   const selectedFiles = [];
@@ -1446,6 +1513,7 @@ async function syncSelectedFolders() {
     if (g.selected) selectedFiles.push(...g.files);
   }
   if (!selectedFiles.length) { toast('Pilih minimal 1 folder'); return; }
+  scannedFolders = [];
   closeFolderModal();
   await batchMatchVideos(selectedFiles);
 }
@@ -1515,6 +1583,7 @@ function importData(e) {
         message: `Semua data saat ini akan diganti dengan cadangan ini (${d.videos.length} video).`,
         confirmLabel: 'Pulihkan',
         onConfirm: () => {
+          scannedFolders = [];
           S = normalizeState(d);
           pruneExpiredUploaded(false);
           save(); render(); closeSheet();
@@ -1532,6 +1601,10 @@ function importData(e) {
         }
       });
     } catch (x) { toast('File cadangan tidak valid'); }
+    e.target.value = '';
+  };
+  r.onerror = () => {
+    toast('Gagal membaca file cadangan');
     e.target.value = '';
   };
   r.readAsText(f);
@@ -1851,7 +1924,12 @@ $('#batchFolderGlobal').addEventListener('change', e => {
   e.target.value = '';
   if (!files.length) return;
   const groups = buildFolderGroups(files.map(f => ({ file: f })));
-  if (!groups.length) { toast('Tidak ditemukan file video di folder tersebut'); return; }
+  if (!groups.length) {
+    setFolderScanMsg('Tidak ditemukan file video di folder tersebut. Coba pilih folder lain atau gunakan "Pilih beberapa file video".', true);
+    toast('Tidak ditemukan file video di folder tersebut');
+    return;
+  }
+  setFolderScanMsg('');
   scannedFolders = groups;
   renderFolderGroups();
   showFolderStage('list');
@@ -1860,9 +1938,12 @@ $('#batchMultiGlobal').addEventListener('change', async e => {
   const files = Array.from(e.target.files || []);
   e.target.value = '';
   if (!files.length) return;
+  setFolderScanMsg('');
+  scannedFolders = [];
   closeFolderModal();
   await batchMatchVideos(files);
 });
+$('#emptyImportGlobal').addEventListener('change', importData);
 $('#dtHour').addEventListener('change', e => { dtState.hour = +e.target.value || 0; renderDtPicker(); });
 $('#dtMin').addEventListener('change', e => { dtState.min = +e.target.value || 0; renderDtPicker(); });
 document.addEventListener('keydown', e => {
