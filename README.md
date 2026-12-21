@@ -1,0 +1,22 @@
+# Bank Video Affiliate (Android)
+
+Aplikasi manajemen video Shopee affiliate. Versi 1.0.0.
+
+## Fitur
+- Galeri video 2 kolom, filter kategori dan status, pencarian
+- Caption dan hashtag per video, tombol Salin (caption, hashtag, link, atau semuanya)
+- Tanggal dan jam upload, hitung mundur, penanda Terlambat
+- Notifikasi X jam sebelum tayang + saat waktu tayang, hanya untuk status Siap tayang
+- Status: Siap tayang / Sudah diupload (pengingat otomatis mati saat Sudah diupload)
+- Data tersimpan di HP, bisa ekspor/impor cadangan
+
+## Cara build APK (tanpa Android Studio)
+1. Buat repo baru di GitHub, upload seluruh isi folder ini.
+2. Buka tab Actions, jalankan workflow "Build APK" (otomatis jalan saat push ke main).
+3. Selesai, unduh artifact `BankVideoAffiliate-APK`, ekstrak, install `app-debug.apk`.
+
+Setiap update: naikkan `version` di `package.json` (mis. 1.0.1), versi APK ikut berubah.
+
+## Catatan
+- Izinkan notifikasi saat pertama dibuka. Di Pengaturan ada tombol "Alarm tepat waktu" (Android 12 ke atas) dan "Tes notifikasi".
+- Matikan penghemat baterai untuk aplikasi ini jika notifikasi telat di HP tertentu (Xiaomi, Oppo, Vivo).
