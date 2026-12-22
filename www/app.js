@@ -647,7 +647,7 @@ async function openPlayer(id) {
         ? `Nama file tercatat: "${v.file}". Sinkronkan ulang folder atau pilih file dari File Manager.`
         : 'Pilih file video dari File Manager untuk memutar dan menyimpannya.';
       pickLbl.textContent = 'Pilih dari File Manager';
-      openMgrBtn.querySelector('span').textContent = 'Bagi ke aplikasi lain';
+      openMgrBtn.querySelector('span').textContent = 'Salin & bagi ke aplikasi lain';
       openMgrBtn.disabled = true;
     };
     vid.onerror = showMissingLocal;
@@ -657,7 +657,7 @@ async function openPlayer(id) {
     pickLbl.textContent = 'Ganti file video';
     const info = [v.file, formatBytes(v.localSize)].filter(Boolean).join(' · ');
     $('#playerMeta').textContent = info || 'Video tersimpan lokal';
-    openMgrBtn.querySelector('span').textContent = 'Bagi ke aplikasi lain';
+    openMgrBtn.querySelector('span').textContent = 'Salin & bagi ke aplikasi lain';
     openMgrBtn.disabled = false;
     vid.play().catch(() => {});
     return;
@@ -673,7 +673,7 @@ async function openPlayer(id) {
     pickLbl.textContent = 'Ganti file video';
     const info = [rec.name || v.file, formatBytes(rec.size || rec.blob.size)].filter(Boolean).join(' · ');
     $('#playerMeta').textContent = info;
-    openMgrBtn.querySelector('span').textContent = 'Bagi ke aplikasi lain';
+    openMgrBtn.querySelector('span').textContent = 'Salin & bagi ke aplikasi lain';
     openMgrBtn.disabled = false;
     vid.play().catch(() => {});
   } else {
@@ -683,7 +683,7 @@ async function openPlayer(id) {
       ? `Nama file tercatat: "${v.file}". Pilih file dari File Manager / galeri untuk langsung memutar dan menyimpannya di aplikasi.`
       : 'Pilih file video dari File Manager atau galeri untuk langsung memutar dan menyimpannya di perangkat ini.';
     pickLbl.textContent = 'Pilih dari File Manager';
-    openMgrBtn.querySelector('span').textContent = 'Bagi ke aplikasi lain';
+    openMgrBtn.querySelector('span').textContent = 'Salin & bagi ke aplikasi lain';
     openMgrBtn.disabled = true;
   }
 }
@@ -705,7 +705,7 @@ function openPlayerWithFile(file, titleText) {
   empty.hidden = true;
   $('#playerPickLbl').textContent = 'Ganti file video';
   const openMgrBtn = $('#playerOpenMgr');
-  openMgrBtn.querySelector('span').textContent = 'Bagi ke aplikasi lain';
+  openMgrBtn.querySelector('span').textContent = 'Salin & bagi ke aplikasi lain';
   openMgrBtn.disabled = false;
   $('#playerScrim').hidden = false;
   vid.play().catch(() => {});
@@ -720,7 +720,15 @@ function closePlayer() {
   $('#playerScrim').hidden = true;
   playerCur = null;
 }
-async function openInFileManager(id) {
+async function openInFileManager(id, copyCapFirst = false, triggerBtn = null) {
+  const capTxt = copyCapFirst
+    ? (id === '__draft' ? liveFormCaption() : (get(id) ? both(get(id)) : ''))
+    : '';
+  const hasCap = !!(capTxt && capTxt.trim());
+  if (copyCapFirst && hasCap) {
+    await copy(capTxt, 'Caption dan hashtag', triggerBtn, true);
+  }
+  const sharePayload = (title, files) => hasCap ? { title, text: capTxt, files } : { title, files };
   if (id === '__draft' && draft.videoFile) {
     const f = draft.videoFile;
     const fileName = f.name || 'video.mp4';
@@ -728,13 +736,14 @@ async function openInFileManager(id) {
       try {
         const b64 = await blobToBase64(f);
         const r = await FS.writeFile({ path: fileName, data: b64, directory: 'CACHE' });
-        await Share.share({ title: $('#fJudul')?.value.trim() || fileName, files: [r.uri] });
-      } catch (e) { toast('Tidak bisa membuka file atau dibatalkan'); }
+        if (hasCap) toast('Caption & hashtag disalin · Membuka menu bagi...');
+        await Share.share(sharePayload($('#fJudul')?.value.trim() || fileName, [r.uri]));
+      } catch (e) { toast(hasCap ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
       return;
     }
     try {
       if (navigator.canShare && navigator.canShare({ files: [f] })) {
-        await navigator.share({ title: $('#fJudul')?.value.trim() || fileName, files: [f] });
+        await navigator.share(sharePayload($('#fJudul')?.value.trim() || fileName, [f]));
         return;
       }
     } catch (e) { if (e && e.name === 'AbortError') return; }
@@ -742,7 +751,7 @@ async function openInFileManager(id) {
     const a = document.createElement('a');
     a.href = url; a.download = fileName; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
-    toast(`Video disimpan ke Downloads: ${fileName}`);
+    toast(hasCap ? `Caption disalin · Video diunduh: ${fileName}` : `Video disimpan ke Downloads: ${fileName}`);
     return;
   }
   const v = get(id); if (!v) return;
@@ -753,8 +762,9 @@ async function openInFileManager(id) {
   }
   if (native && v.localUri && Share) {
     try {
-      await Share.share({ title: v.judul || v.file || 'Video', files: [v.localUri] });
-    } catch (e) { toast('Tidak bisa membuka file atau dibatalkan'); }
+      if (hasCap) toast('Caption & hashtag disalin · Membuka menu bagi...');
+      await Share.share(sharePayload(v.judul || v.file || 'Video', [v.localUri]));
+    } catch (e) { toast(hasCap ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
     return;
   }
   const rec = await getVideoFile(id);
@@ -765,14 +775,15 @@ async function openInFileManager(id) {
       try {
         const b64 = await blobToBase64(rec.blob);
         const r = await FS.writeFile({ path: fileName, data: b64, directory: 'CACHE' });
-        await Share.share({ title: v.judul || fileName, files: [r.uri] });
-      } catch (e) { toast('Tidak bisa membuka file atau dibatalkan'); }
+        if (hasCap) toast('Caption & hashtag disalin · Membuka menu bagi...');
+        await Share.share(sharePayload(v.judul || fileName, [r.uri]));
+      } catch (e) { toast(hasCap ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
       return;
     }
     try {
       const f = new File([rec.blob], fileName, { type: mime });
       if (navigator.canShare && navigator.canShare({ files: [f] })) {
-        await navigator.share({ title: v.judul || fileName, files: [f] });
+        await navigator.share(sharePayload(v.judul || fileName, [f]));
         return;
       }
     } catch (e) {
@@ -786,7 +797,7 @@ async function openInFileManager(id) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
-    toast(`Video disimpan ke Downloads: ${fileName}`);
+    toast(hasCap ? `Caption disalin · Video diunduh: ${fileName}` : `Video disimpan ke Downloads: ${fileName}`);
     return;
   }
   if ($('#playerScrim').hidden) await openPlayer(id);
@@ -801,8 +812,8 @@ function toast(msg) {
   clearTimeout(tt);
   tt = setTimeout(() => t.classList.remove('on'), 2400);
 }
-async function copy(text, label, triggerBtn) {
-  if (!text || !text.trim()) { toast(`${label} masih kosong`); return; }
+async function copy(text, label, triggerBtn, silent = false) {
+  if (!text || !text.trim()) { if (!silent) toast(`${label} masih kosong`); return false; }
   try { await navigator.clipboard.writeText(text); }
   catch (e) {
     const t = document.createElement('textarea');
@@ -813,7 +824,7 @@ async function copy(text, label, triggerBtn) {
     document.execCommand('copy');
     t.remove();
   }
-  toast(`${label} disalin`);
+  if (!silent) toast(`${label} disalin`);
   if (triggerBtn) {
     triggerBtn.classList.add('copied');
     const sp = triggerBtn.querySelector('span');
@@ -824,6 +835,7 @@ async function copy(text, label, triggerBtn) {
       if (sp && orig !== null) sp.textContent = orig;
     }, 1200);
   }
+  return true;
 }
 const both = v => [String(v.caption || '').trim(), normTags(v.hashtag)].filter(Boolean).join('\n\n');
 const liveFormCaption = () => both({ caption: $('#fCap')?.value || '', hashtag: $('#fTag')?.value || '' });
@@ -2473,7 +2485,12 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'closeplayer': closePlayer(); break;
-    case 'openfilemgr': e.stopPropagation(); openInFileManager(playerCur != null && b.closest('#playerScrim') ? playerCur : id); break;
+    case 'openfilemgr': {
+      e.stopPropagation();
+      const fromPlayer = playerCur != null && !!b.closest('#playerScrim');
+      openInFileManager(fromPlayer ? playerCur : id, fromPlayer, fromPlayer ? b : null);
+      break;
+    }
     case 'copyplayercap': {
       e.stopPropagation();
       if (playerCur === '__draft') {
@@ -2500,24 +2517,24 @@ document.addEventListener('click', async e => {
         ? liveFormCaption()
         : (get(playerCur) ? both(get(playerCur)) : '');
       const hasCap = !!(capTxt && capTxt.trim());
-      if (hasCap) await copy(capTxt, 'Caption dan hashtag', b);
+      if (hasCap) await copy(capTxt, 'Caption dan hashtag', b, true);
       if (hasNativeFolderSync() && typeof FolderSync.openShopee === 'function') {
         try {
           const res = await FolderSync.openShopee();
           if (res && res.opened) {
             toast(hasCap
-              ? (res.source === 'app' ? 'Caption disalin · Membuka Shopee...' : 'Caption disalin · Membuka Shopee (web)')
+              ? (res.source === 'app' ? 'Caption & hashtag disalin · Membuka Shopee...' : 'Caption & hashtag disalin · Membuka Shopee (web)')
               : (res.source === 'app' ? 'Membuka Shopee...' : 'Membuka Shopee (web)'));
           } else {
-            toast(hasCap ? 'Caption disalin · Aplikasi Shopee tidak ditemukan' : 'Aplikasi Shopee tidak ditemukan');
+            toast(hasCap ? 'Caption & hashtag disalin · Aplikasi Shopee tidak ditemukan' : 'Aplikasi Shopee tidak ditemukan');
           }
         } catch (err) {
-          toast(hasCap ? 'Caption disalin · Gagal membuka Shopee' : 'Gagal membuka Shopee');
+          toast(hasCap ? 'Caption & hashtag disalin · Gagal membuka Shopee' : 'Gagal membuka Shopee');
         }
       } else {
         toast(hasCap
-          ? 'Caption disalin · Buka aplikasi Shopee otomatis aktif di APK Android'
-          : 'Caption kosong · Buka aplikasi Shopee otomatis aktif di APK Android');
+          ? 'Caption & hashtag disalin · Buka aplikasi Shopee otomatis aktif di APK Android'
+          : 'Caption & hashtag kosong · Buka aplikasi Shopee otomatis aktif di APK Android');
       }
       break;
     }

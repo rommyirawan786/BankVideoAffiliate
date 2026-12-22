@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=27">
+<link rel="stylesheet" href="style.css?v=28">
 </head>
 <body>
 <header class="topbar">
@@ -179,11 +179,11 @@
         <span id="playerPickLbl">Pilih video</span>
         <input type="file" id="playerPick" accept="video/*" hidden>
       </label>
-      <button class="btn sec" data-act="openfilemgr" id="playerOpenMgr" style="margin:0">
+      <button class="btn sec" data-act="openfilemgr" id="playerOpenMgr" title="Salin caption &amp; hashtag lalu bagikan ke aplikasi lain" style="margin:0">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>
-        <span>Bagi ke aplikasi lain</span>
+        <span>Salin &amp; bagi ke aplikasi lain</span>
       </button>
-      <button class="btn shopee" data-act="copyopenshopee" id="playerOpenShopee" style="margin:0">
+      <button class="btn shopee" data-act="copyopenshopee" id="playerOpenShopee" title="Salin caption &amp; hashtag lalu buka aplikasi Shopee" style="margin:0">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h12l-1 12H7L6 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>
         <span>Salin &amp; Buka Shopee</span>
       </button>
@@ -268,6 +268,6 @@
 <input type="file" id="emptyImportGlobal" accept=".json,application/json" class="sr-file">
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=27"></script>
+<script src="app.js?v=28"></script>
 </body>
 </html>
