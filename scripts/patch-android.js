@@ -640,7 +640,7 @@ public class FolderSyncPlugin extends Plugin {
                 MediaMetadataRetriever mmr = new MediaMetadataRetriever();
                 try {
                     mmr.setDataSource(getContext(), Uri.parse(uriStr));
-                    Bitmap bmp = mmr.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    Bitmap bmp = mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
                     if (bmp == null) bmp = mmr.getFrameAtTime(0L);
                     if (bmp == null) {
                         call.resolve(new JSObject().put("dataUrl", ""));

@@ -928,28 +928,25 @@ function openForm(id) {
     </div>
     <div class="sh-body">
       <div class="form-sec">
-        <div class="form-sec-title">Media & cover</div>
+        <div class="form-sec-title">Video</div>
         <div class="picker">
           <button type="button" class="pv" id="fThumb" data-act="playdraft" aria-label="Putar video" title="Klik untuk memutar video"></button>
           <div class="pbtns">
             <div class="pbtns-row">
               <label class="mini" style="cursor:pointer">${I.film.replace('width="30" height="30"', 'width="14" height="14"')}Pilih video<input type="file" id="fVideo" accept="video/*" hidden></label>
-              <label class="mini" style="cursor:pointer">Pilih cover<input type="file" id="fCover" accept="image/*" hidden></label>
-              <button class="mini" type="button" id="fClearCover" data-act="clearcover" ${draft.thumb ? '' : 'hidden'}>Hapus cover</button>
             </div>
             <div class="fname" id="fFile">${esc(draft.file)}</div>
           </div>
         </div>
-        <p class="hint">Klik cover untuk langsung memutar video. File video disimpan lokal di perangkat.</p>
+        <p class="hint">Cover otomatis dari gambar awal video. Klik gambar untuk memutar video.</p>
       </div>
 
       <div class="form-sec">
         <div class="form-sec-title">Info video</div>
         <label class="l" for="fJudul">
-          <span>Judul video <small>otomatis dari file</small></span>
-          <button type="button" class="mini paste-btn" data-act="paste" data-t="fJudul">${I.paste}<span>Tempel</span></button>
+          <span>Judul video <small>otomatis dari nama file</small></span>
         </label>
-        <input class="in" id="fJudul" value="${esc(draft.file || (v ? v.judul : ''))}" placeholder="Otomatis dari nama file atau tempel">
+        <input class="in" id="fJudul" value="${esc(draft.file || (v ? v.judul : ''))}" placeholder="Otomatis dari nama file video">
 
         <label class="l" for="fProduk">
           <span>Nama produk <small>opsional</small></span>
@@ -1122,10 +1119,11 @@ function openForm(id) {
       toast('Link produk ditempel');
       return;
     }
+    if (targetId === 'fJudul') return;
     const el = $('#' + targetId);
     if (el) {
       el.value = t.replace(/\s*\r?\n+\s*/g, ' ').trim();
-      toast(targetId === 'fJudul' ? 'Judul video ditempel' : 'Nama produk ditempel');
+      toast('Nama produk ditempel');
     }
   };
   $('#fCat').onchange = e => { $('#fCatNew').hidden = e.target.value !== '__new'; if (e.target.value === '__new') $('#fCatNew').focus(); };
@@ -1141,13 +1139,8 @@ function openForm(id) {
     const sizeTxt = formatBytes(f.size);
     $('#fFile').textContent = sizeTxt ? `${name} · ${sizeTxt}` : name;
     const t = await makeThumb(f);
-    if (t) { draft.thumb = t; } else toast('Cover tidak bisa dibuat otomatis. Pilih gambar cover.');
+    if (t) { draft.thumb = t; } else { draft.thumb = ''; toast('Gambar awal video tidak bisa dibaca'); }
     setThumbPreview();
-  };
-  $('#fCover').onchange = async e => {
-    const f = e.target.files[0]; if (!f) return;
-    const t = await makeThumb(f);
-    if (t) { draft.thumb = t; setThumbPreview(); } else toast('Gambar tidak bisa dibaca');
   };
 }
 function setThumbPreview() {
@@ -1165,8 +1158,6 @@ function setThumbPreview() {
     el.textContent = 'Pilih video';
     el.title = 'Klik untuk memilih video';
   }
-  const clr = $('#fClearCover');
-  if (clr) clr.hidden = !draft.thumb;
 }
 function coverDraw(src, w, h) {
   const W = 320, H = 400, c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -1187,10 +1178,20 @@ function makeThumb(file) {
       im.onerror = () => done(null); im.src = url; return;
     }
     const v = document.createElement('video');
-    v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.src = url;
+    v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
     v.onerror = () => done(null);
-    v.onloadedmetadata = () => { try { v.currentTime = Math.min(1, (v.duration || 2) / 2); } catch (e) { done(null); } };
-    v.onseeked = () => { try { done(coverDraw(v, v.videoWidth, v.videoHeight)); } catch (e) { done(null); } };
+    const capture = () => {
+      if (!v.videoWidth || !v.videoHeight) return false;
+      try { done(coverDraw(v, v.videoWidth, v.videoHeight)); return true; } catch (e) { return false; }
+    };
+    v.onloadedmetadata = () => {
+      try { v.currentTime = Math.min(0.05, (v.duration || 0.1) * 0.01); }
+      catch (e) { if (!capture()) done(null); }
+    };
+    v.onseeked = () => { if (!capture()) done(null); };
+    v.onloadeddata = () => {
+      if (v.currentTime === 0) capture();
+    };
   });
 }
 async function saveForm() {
@@ -2568,7 +2569,6 @@ document.addEventListener('click', async e => {
     case 'saveform': saveForm(); break;
     case 'edit': openForm(id); break;
     case 'dup': duplicateSchedule(id); break;
-    case 'clearcover': draft.thumb = ''; setThumbPreview(); break;
     case 'opendtpick': openDtPicker(); break;
     case 'closedtpick': closeDtPicker(); break;
     case 'dtprev': {
@@ -2814,10 +2814,8 @@ $('#playerPick').addEventListener('change', async e => {
   v.judul = name;
   v.srcSize = f.size || 0;
   const saved = await saveVideoFile(playerCur, f);
-  if (!v.thumb) {
-    const t = await makeThumb(f);
-    if (t) v.thumb = t;
-  }
+  const t = await makeThumb(f);
+  if (t) v.thumb = t;
   save(); render();
   if (sheetOpen && cur === playerCur) openDetail(playerCur);
   await openPlayer(playerCur);
