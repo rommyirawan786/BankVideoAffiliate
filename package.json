@@ -3,13 +3,24 @@
   "version": "1.2.0",
   "private": true,
   "description": "Manajemen video Shopee affiliate: caption, hashtag, jadwal upload, pengingat",
+  "bin": "server.js",
+  "pkg": {
+    "assets": [
+      "www/**/*"
+    ],
+    "targets": [
+      "node18-win-x64"
+    ],
+    "outputPath": "dist"
+  },
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
     "build": "node --check server.js && node --check www/app.js",
     "lint": "node --check server.js && node --check www/app.js",
     "sync": "cap sync android",
-    "patch": "node scripts/patch-android.js"
+    "patch": "node scripts/patch-android.js",
+    "dist:exe": "npx --yes pkg@5.8.1 . --targets node18-win-x64 --output dist/BankVideoAffiliate.exe"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",
