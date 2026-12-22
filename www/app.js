@@ -47,6 +47,7 @@ const LN = P.LocalNotifications, AppP = P.App, FS = P.Filesystem, Share = P.Shar
 const hasNativeFolderSync = () => !!(native && FolderSync && typeof FolderSync.pickFolder === 'function');
 const hasNativeAutoScan = () => !!(native && FolderSync && typeof FolderSync.scanDeviceVideos === 'function');
 const hasNativeJsonSave = () => !!(native && FolderSync && typeof FolderSync.saveJsonFile === 'function');
+const hasNativeCopyText = () => !!(native && FolderSync && typeof FolderSync.copyText === 'function');
 const BACKUP_META_KEY = 'vam.backup.meta';
 const BACKUP_DB = 'vam_json_backups';
 const BACKUP_STORE = 'snapshots';
@@ -725,9 +726,9 @@ async function openInFileManager(id, copyCapFirst = false, triggerBtn = null) {
     ? (id === '__draft' ? liveFormCaption() : (get(id) ? both(get(id)) : ''))
     : '';
   const hasCap = !!(capTxt && capTxt.trim());
-  if (copyCapFirst && hasCap) {
-    await copy(capTxt, 'Caption dan hashtag', triggerBtn, true);
-  }
+  const copiedOk = (copyCapFirst && hasCap)
+    ? await copy(capTxt, 'Caption dan hashtag', triggerBtn, true)
+    : false;
   const sharePayload = (title, files) => hasCap ? { title, text: capTxt, files } : { title, files };
   if (id === '__draft' && draft.videoFile) {
     const f = draft.videoFile;
@@ -736,9 +737,9 @@ async function openInFileManager(id, copyCapFirst = false, triggerBtn = null) {
       try {
         const b64 = await blobToBase64(f);
         const r = await FS.writeFile({ path: fileName, data: b64, directory: 'CACHE' });
-        if (hasCap) toast('Caption & hashtag disalin · Membuka menu bagi...');
+        if (copiedOk) toast('Caption & hashtag disalin · Membuka menu bagi...');
         await Share.share(sharePayload($('#fJudul')?.value.trim() || fileName, [r.uri]));
-      } catch (e) { toast(hasCap ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
+      } catch (e) { toast(copiedOk ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
       return;
     }
     try {
@@ -751,7 +752,7 @@ async function openInFileManager(id, copyCapFirst = false, triggerBtn = null) {
     const a = document.createElement('a');
     a.href = url; a.download = fileName; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
-    toast(hasCap ? `Caption disalin · Video diunduh: ${fileName}` : `Video disimpan ke Downloads: ${fileName}`);
+    toast(copiedOk ? `Caption & hashtag disalin · Video diunduh: ${fileName}` : `Video disimpan ke Downloads: ${fileName}`);
     return;
   }
   const v = get(id); if (!v) return;
@@ -762,9 +763,9 @@ async function openInFileManager(id, copyCapFirst = false, triggerBtn = null) {
   }
   if (native && v.localUri && Share) {
     try {
-      if (hasCap) toast('Caption & hashtag disalin · Membuka menu bagi...');
+      if (copiedOk) toast('Caption & hashtag disalin · Membuka menu bagi...');
       await Share.share(sharePayload(v.judul || v.file || 'Video', [v.localUri]));
-    } catch (e) { toast(hasCap ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
+    } catch (e) { toast(copiedOk ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
     return;
   }
   const rec = await getVideoFile(id);
@@ -775,9 +776,9 @@ async function openInFileManager(id, copyCapFirst = false, triggerBtn = null) {
       try {
         const b64 = await blobToBase64(rec.blob);
         const r = await FS.writeFile({ path: fileName, data: b64, directory: 'CACHE' });
-        if (hasCap) toast('Caption & hashtag disalin · Membuka menu bagi...');
+        if (copiedOk) toast('Caption & hashtag disalin · Membuka menu bagi...');
         await Share.share(sharePayload(v.judul || fileName, [r.uri]));
-      } catch (e) { toast(hasCap ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
+      } catch (e) { toast(copiedOk ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
       return;
     }
     try {
@@ -797,7 +798,7 @@ async function openInFileManager(id, copyCapFirst = false, triggerBtn = null) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
-    toast(hasCap ? `Caption disalin · Video diunduh: ${fileName}` : `Video disimpan ke Downloads: ${fileName}`);
+    toast(copiedOk ? `Caption & hashtag disalin · Video diunduh: ${fileName}` : `Video disimpan ke Downloads: ${fileName}`);
     return;
   }
   if ($('#playerScrim').hidden) await openPlayer(id);
@@ -812,29 +813,88 @@ function toast(msg) {
   clearTimeout(tt);
   tt = setTimeout(() => t.classList.remove('on'), 2400);
 }
-async function copy(text, label, triggerBtn, silent = false) {
-  if (!text || !text.trim()) { if (!silent) toast(`${label} masih kosong`); return false; }
-  try { await navigator.clipboard.writeText(text); }
-  catch (e) {
-    const t = document.createElement('textarea');
-    t.value = text;
-    t.style.cssText = 'position:fixed;opacity:0';
-    document.body.appendChild(t);
+function execCopyFallback(text, triggerBtn) {
+  const prevFocus = document.activeElement;
+  const host = (triggerBtn && triggerBtn.closest('[role="dialog"]'))
+    || (!$('#playerScrim').hidden ? $('#playerScrim') : null)
+    || (sheetOpen ? $('#sheet') : null)
+    || document.body;
+  const t = document.createElement('textarea');
+  t.value = text;
+  t.setAttribute('readonly', '');
+  t.setAttribute('aria-hidden', 'true');
+  t.style.cssText = 'position:fixed;top:0;left:0;width:2px;height:2px;padding:0;border:0;outline:0;box-shadow:none;background:transparent;opacity:0.001;font-size:16px;pointer-events:none;z-index:-1;';
+  host.appendChild(t);
+  let ok = false;
+  try {
+    if (typeof t.focus === 'function') t.focus({ preventScroll: true });
     t.select();
-    document.execCommand('copy');
-    t.remove();
+    t.setSelectionRange(0, t.value.length);
+    ok = !!document.execCommand('copy');
+  } catch (e) {
+    try {
+      t.select();
+      ok = !!document.execCommand('copy');
+    } catch (e2) { ok = false; }
   }
+  t.remove();
+  try {
+    if (prevFocus && typeof prevFocus.focus === 'function' && prevFocus !== document.body) {
+      prevFocus.focus({ preventScroll: true });
+    }
+  } catch (e) {}
+  return ok;
+}
+function markBtnCopied(triggerBtn) {
+  if (!triggerBtn) return;
+  const sp = triggerBtn.querySelector('span');
+  if (sp && !triggerBtn.dataset.origLabel) triggerBtn.dataset.origLabel = sp.textContent;
+  triggerBtn.classList.add('copied');
+  if (sp) sp.textContent = 'Disalin';
+  if (triggerBtn._copyTimer) clearTimeout(triggerBtn._copyTimer);
+  triggerBtn._copyTimer = setTimeout(() => {
+    triggerBtn.classList.remove('copied');
+    if (sp && triggerBtn.dataset.origLabel != null) {
+      sp.textContent = triggerBtn.dataset.origLabel;
+    }
+    delete triggerBtn.dataset.origLabel;
+    triggerBtn._copyTimer = null;
+  }, 1200);
+}
+async function copy(text, label, triggerBtn, silent = false) {
+  const val = String(text ?? '');
+  if (!val.trim()) { if (!silent) toast(`${label} masih kosong`); return false; }
+
+  // 1. Jalankan fallback sinkron terlebih dahulu selagi user gesture masih aktif (penting di Android WebView & iframe)
+  let ok = execCopyFallback(val, triggerBtn);
+
+  // 2. Di APK Android, tulis langsung ke system ClipboardManager agar selalu muncul Paste/Tempel di Shopee & keyboard
+  let nativeCopied = false;
+  if (hasNativeCopyText()) {
+    try {
+      const r = await FolderSync.copyText({ text: val, label: label || 'Konten Manajemen' });
+      if (r && r.copied) {
+        ok = true;
+        nativeCopied = true;
+      }
+    } catch (e) {}
+  }
+
+  // 3. Coba Clipboard API modern sebagai penguat / fallback di browser (dilewati jika native sudah sukses)
+  if (!nativeCopied && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(val);
+      ok = true;
+    } catch (e) {}
+  }
+
+  if (!ok) {
+    if (!silent) toast(`Gagal menyalin ${label}. Tekan lama teks untuk salin.`);
+    return false;
+  }
+
   if (!silent) toast(`${label} disalin`);
-  if (triggerBtn) {
-    triggerBtn.classList.add('copied');
-    const sp = triggerBtn.querySelector('span');
-    const orig = sp ? sp.textContent : null;
-    if (sp) sp.textContent = 'Disalin';
-    setTimeout(() => {
-      triggerBtn.classList.remove('copied');
-      if (sp && orig !== null) sp.textContent = orig;
-    }, 1200);
-  }
+  markBtnCopied(triggerBtn);
   return true;
 }
 const both = v => [String(v.caption || '').trim(), normTags(v.hashtag)].filter(Boolean).join('\n\n');
@@ -2517,23 +2577,29 @@ document.addEventListener('click', async e => {
         ? liveFormCaption()
         : (get(playerCur) ? both(get(playerCur)) : '');
       const hasCap = !!(capTxt && capTxt.trim());
-      if (hasCap) await copy(capTxt, 'Caption dan hashtag', b, true);
+      let copiedOk = hasCap ? await copy(capTxt, 'Caption dan hashtag', b, true) : false;
       if (hasNativeFolderSync() && typeof FolderSync.openShopee === 'function') {
         try {
-          const res = await FolderSync.openShopee();
+          const res = await FolderSync.openShopee(hasCap ? { text: capTxt, label: 'Caption dan hashtag' } : {});
+          if (res && res.copied) {
+            copiedOk = true;
+            markBtnCopied(b);
+          }
           if (res && res.opened) {
             toast(hasCap
-              ? (res.source === 'app' ? 'Caption & hashtag disalin · Membuka Shopee...' : 'Caption & hashtag disalin · Membuka Shopee (web)')
+              ? (copiedOk
+                ? (res.source === 'app' ? 'Caption & hashtag disalin · Membuka Shopee...' : 'Caption & hashtag disalin · Membuka Shopee (web)')
+                : 'Gagal menyalin caption · Membuka Shopee...')
               : (res.source === 'app' ? 'Membuka Shopee...' : 'Membuka Shopee (web)'));
           } else {
-            toast(hasCap ? 'Caption & hashtag disalin · Aplikasi Shopee tidak ditemukan' : 'Aplikasi Shopee tidak ditemukan');
+            toast(hasCap ? (copiedOk ? 'Caption & hashtag disalin · Aplikasi Shopee tidak ditemukan' : 'Gagal menyalin caption · Aplikasi Shopee tidak ditemukan') : 'Aplikasi Shopee tidak ditemukan');
           }
         } catch (err) {
-          toast(hasCap ? 'Caption & hashtag disalin · Gagal membuka Shopee' : 'Gagal membuka Shopee');
+          toast(hasCap ? (copiedOk ? 'Caption & hashtag disalin · Gagal membuka Shopee' : 'Gagal menyalin caption · Gagal membuka Shopee') : 'Gagal membuka Shopee');
         }
       } else {
         toast(hasCap
-          ? 'Caption & hashtag disalin · Buka aplikasi Shopee otomatis aktif di APK Android'
+          ? (copiedOk ? 'Caption & hashtag disalin · Buka aplikasi Shopee otomatis aktif di APK Android' : 'Gagal menyalin caption · Tekan lama caption untuk salin')
           : 'Caption & hashtag kosong · Buka aplikasi Shopee otomatis aktif di APK Android');
       }
       break;

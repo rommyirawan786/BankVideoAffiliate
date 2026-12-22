@@ -285,8 +285,11 @@ const pkgDir = path.join('android', 'app', 'src', 'main', 'java', ...appPkg.spli
 const folderSyncPluginJava = `package ${appPkg};
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -669,31 +672,87 @@ public class FolderSyncPlugin extends Plugin {
         }).start();
     }
 
+    private boolean writeSystemClipboard(String label, String text) {
+        if (text == null || text.isEmpty()) return false;
+        try {
+            ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return false;
+            String safeLabel = (label == null || label.trim().isEmpty()) ? "Konten Manajemen" : label.trim();
+            cm.setPrimaryClip(ClipData.newPlainText(safeLabel, text));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @PluginMethod
+    public void copyText(PluginCall call) {
+        final String text = call.getString("text");
+        final String label = call.getString("label", "Konten Manajemen");
+        if (text == null || text.isEmpty()) {
+            call.resolve(new JSObject().put("copied", false));
+            return;
+        }
+        final Activity act = getActivity();
+        if (act == null) {
+            call.resolve(new JSObject().put("copied", writeSystemClipboard(label, text)));
+            return;
+        }
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = writeSystemClipboard(label, text);
+                call.resolve(new JSObject().put("copied", ok));
+            }
+        });
+    }
+
     @PluginMethod
     public void openShopee(PluginCall call) {
-        try {
-            Intent launch = getContext().getPackageManager().getLaunchIntentForPackage("com.shopee.id");
-            if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                getContext().startActivity(launch);
-                JSObject res = new JSObject();
-                res.put("opened", true);
-                res.put("source", "app");
-                call.resolve(res);
-                return;
+        final String copyTextVal = call.getString("text");
+        final String copyLabel = call.getString("label", "Caption dan hashtag");
+        final boolean shouldCopy = copyTextVal != null && !copyTextVal.trim().isEmpty();
+        final Activity act = getActivity();
+        Runnable launchTask = new Runnable() {
+            @Override
+            public void run() {
+                boolean copied = false;
+                if (shouldCopy) {
+                    copied = writeSystemClipboard(copyLabel, copyTextVal);
+                }
+                try {
+                    Intent launch = getContext().getPackageManager().getLaunchIntentForPackage("com.shopee.id");
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        getContext().startActivity(launch);
+                        JSObject res = new JSObject();
+                        res.put("opened", true);
+                        res.put("source", "app");
+                        res.put("copied", copied);
+                        call.resolve(res);
+                        return;
+                    }
+                    Intent web = new Intent(Intent.ACTION_VIEW, Uri.parse("https://shopee.co.id/"));
+                    web.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(web);
+                    JSObject res = new JSObject();
+                    res.put("opened", true);
+                    res.put("source", "web");
+                    res.put("copied", copied);
+                    call.resolve(res);
+                } catch (Exception e) {
+                    JSObject res = new JSObject();
+                    res.put("opened", false);
+                    res.put("copied", copied);
+                    res.put("error", e.getMessage());
+                    call.resolve(res);
+                }
             }
-            Intent web = new Intent(Intent.ACTION_VIEW, Uri.parse("https://shopee.co.id/"));
-            web.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(web);
-            JSObject res = new JSObject();
-            res.put("opened", true);
-            res.put("source", "web");
-            call.resolve(res);
-        } catch (Exception e) {
-            JSObject res = new JSObject();
-            res.put("opened", false);
-            res.put("error", e.getMessage());
-            call.resolve(res);
+        };
+        if (act != null) {
+            act.runOnUiThread(launchTask);
+        } else {
+            launchTask.run();
         }
     }
 
