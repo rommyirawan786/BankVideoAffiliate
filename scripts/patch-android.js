@@ -313,6 +313,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -860,6 +862,80 @@ public class FolderSyncPlugin extends Plugin {
                     call.reject("Gagal memindai video di HP: " + e.getMessage());
                 } finally {
                     if (c != null) c.close();
+                }
+            }
+        }).start();
+    }
+
+    private String pendingJsonContent = null;
+    private String pendingJsonName = "cadangan-video-affiliate.json";
+
+    @PluginMethod
+    public void saveJsonFile(PluginCall call) {
+        String content = call.getString("content");
+        if (content == null) {
+            call.reject("Isi file JSON kosong");
+            return;
+        }
+        String fileName = call.getString("fileName", "cadangan-video-affiliate.json");
+        if (fileName == null || fileName.trim().isEmpty()) {
+            fileName = "cadangan-video-affiliate.json";
+        }
+        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".json")) {
+            fileName = fileName + ".json";
+        }
+        pendingJsonContent = content;
+        pendingJsonName = fileName.trim();
+
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        intent.putExtra(Intent.EXTRA_TITLE, pendingJsonName);
+        intent.putExtra("android.content.extra.SHOW_ADVANCED", true);
+        startActivityForResult(call, intent, "onJsonSaved");
+    }
+
+    @ActivityCallback
+    private void onJsonSaved(PluginCall call, ActivityResult result) {
+        final String data = pendingJsonContent;
+        final String fallbackName = pendingJsonName;
+        pendingJsonContent = null;
+
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK
+            || result.getData() == null
+            || result.getData().getData() == null) {
+            JSObject out = new JSObject();
+            out.put("cancelled", true);
+            call.resolve(out);
+            return;
+        }
+        if (data == null) {
+            call.reject("Data JSON tidak tersedia");
+            return;
+        }
+
+        final Uri uri = result.getData().getData();
+        final ContentResolver cr = getContext().getContentResolver();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    byte[] bytes = data.getBytes(StandardCharsets.UTF_8);
+                    try (OutputStream os = cr.openOutputStream(uri, "wt")) {
+                        if (os == null) throw new Exception("Tidak bisa membuka lokasi penyimpanan");
+                        os.write(bytes);
+                        os.flush();
+                    }
+                    String savedName = queryDisplayName(cr, uri, fallbackName);
+                    JSObject res = new JSObject();
+                    res.put("saved", true);
+                    res.put("uri", uri.toString());
+                    res.put("fileName", savedName);
+                    res.put("size", bytes.length);
+                    call.resolve(res);
+                } catch (Exception e) {
+                    call.reject("Gagal menyimpan JSON: " + e.getMessage());
                 }
             }
         }).start();

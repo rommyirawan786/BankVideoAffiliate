@@ -35,6 +35,7 @@ const I = {
   folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>'),
   cal: svg('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>'),
   upload: svg('<path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
+  download: svg('<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
   film: svg('<rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3.5v11L16 14z" fill="currentColor" stroke="none"/>', 'width="30" height="30"')
 };
 
@@ -45,19 +46,28 @@ const P = native ? (Cap.Plugins || {}) : {};
 const LN = P.LocalNotifications, AppP = P.App, FS = P.Filesystem, Share = P.Share, FolderSync = P.FolderSync;
 const hasNativeFolderSync = () => !!(native && FolderSync && typeof FolderSync.pickFolder === 'function');
 const hasNativeAutoScan = () => !!(native && FolderSync && typeof FolderSync.scanDeviceVideos === 'function');
+const hasNativeJsonSave = () => !!(native && FolderSync && typeof FolderSync.saveJsonFile === 'function');
+const BACKUP_META_KEY = 'vam.backup.meta';
+const BACKUP_DB = 'vam_json_backups';
+const BACKUP_STORE = 'snapshots';
+const HANDLE_STORE = 'handles';
+const ANDROID_BACKUP_DIR = 'KontenManajemen';
+const ANDROID_AUTO_FILE = 'cadangan-otomatis.json';
+const MAX_BACKUP_SNAPSHOTS = 5;
 
 const SAMPLE_CATS = new Set(['Fashion Anak', 'Tas Wanita', 'Tas Anak']);
 const def = () => ({
   videos: [],
   cats: [],
   nextId: 1,
-  set: { remind: 1, atTime: true }
+  set: { remind: 1, atTime: true, autoBackup: true }
 });
 function normalizeState(d) {
   const base = def();
   const merged = Object.assign(base, d, { set: Object.assign(base.set, d.set || {}) });
   delete merged.set.store;
   if (!Array.isArray(merged.cats)) merged.cats = [];
+  if (typeof merged.set.autoBackup !== 'boolean') merged.set.autoBackup = true;
   return merged;
 }
 function load() {
@@ -82,6 +92,7 @@ function save() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); }
   catch (e) { toast('Penyimpanan penuh. Hapus beberapa video atau ekspor cadangan.'); }
   syncNotifs();
+  scheduleAutoBackup();
 }
 let savedView = 'grid';
 try { const v = localStorage.getItem(VIEW_KEY); if (v === 'list' || v === 'grid') savedView = v; } catch (e) {}
@@ -1305,14 +1316,25 @@ function openSettings() {
       </div>
 
       <div class="form-sec">
-        <div class="form-sec-title">Cadangan data</div>
-        <p class="hint" style="margin:0 0 8px">Ekspor semua data video ke file JSON atau pulihkan dari cadangan.</p>
-        <div class="row2">
-          <button class="btn sec" data-act="export" style="margin-top:0">Ekspor JSON</button>
-          <label class="btn sec" style="cursor:pointer;margin-top:0">Impor JSON<input type="file" id="sImport" accept=".json,application/json" hidden></label>
+        <div class="form-sec-title">Penyimpanan &amp; cadangan JSON</div>
+        <p class="hint" style="margin:0 0 8px">Simpan data video ke file JSON di penyimpanan HP/perangkat atau pulihkan dari cadangan.</p>
+        <div class="info-strip" id="backupStat">${backupStatusText()}</div>
+        <div id="backupLinkedRow" hidden></div>
+        <div class="row2 tight">
+          <button type="button" class="btn pri" data-act="exportlocal">${I.download}<span>Simpan JSON ke HP</span></button>
+          <label class="btn sec" style="cursor:pointer">${I.upload}<span>Impor JSON</span><input type="file" id="sImport" accept=".json,application/json" hidden></label>
         </div>
-        <div class="info-strip" style="margin-top:10px" id="linkMediaStat">${linkMediaStatusText()}</div>
-        <button type="button" class="btn pri" data-act="batchlink" style="margin-top:8px">${I.folder}<span>Sinkronkan folder</span></button>
+        <div class="row2 tight">
+          <button type="button" class="btn sec" data-act="snapshotnow">Cadangkan sekarang</button>
+          ${native
+            ? `<button type="button" class="btn sec" data-act="sharejson">Bagikan JSON</button>`
+            : `<button type="button" class="btn sec" data-act="export">Unduh JSON</button>`}
+        </div>
+        <label class="toggle"><span>Simpan otomatis cadangan JSON lokal</span><input type="checkbox" id="sAutoBackup" ${S.set.autoBackup !== false ? 'checked' : ''}></label>
+        <div class="backup-subhead"><span>Riwayat cadangan lokal</span><span id="backupCountLbl"></span></div>
+        <div class="backup-list" id="backupHistory"><p class="hint" style="margin:2px 0 0">Memuat riwayat cadangan...</p></div>
+        <div class="info-strip" style="margin-top:12px" id="linkMediaStat">${linkMediaStatusText()}</div>
+        <button type="button" class="btn sec" data-act="batchlink" style="margin-top:8px">${I.folder}<span>Sinkronkan folder video</span></button>
         <p class="hint">Pilih 1 folder berisi video Anda. Aplikasi otomatis membaca isi folder dan mencocokkannya sesuai nama file asli.</p>
       </div>
       <p class="ver">Konten Manajemen versi ${VER}</p>
@@ -1323,7 +1345,13 @@ function openSettings() {
     </div>`);
   $('#sImport').onchange = importData;
   $('#sNewCat').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); document.querySelector('[data-act="addcat"]').click(); } };
+  $('#sAutoBackup').onchange = e => {
+    S.set.autoBackup = !!e.target.checked;
+    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (x) {}
+    if (S.set.autoBackup) runAutoBackup();
+  };
   notifStatus();
+  renderBackupUI();
 }
 const catRows = () => S.cats.length
   ? S.cats.map((c, i) => `<div class="catrow"><span>${esc(c)}</span><button data-act="delcat" data-i="${i}" aria-label="Hapus ${esc(c)}">${I.trash}</button></div>`).join('')
@@ -1339,6 +1367,8 @@ async function notifStatus() {
 function saveSettings() {
   S.set.remind = +$('#sRemind').value;
   S.set.atTime = $('#sAt').checked;
+  const ab = $('#sAutoBackup');
+  if (ab) S.set.autoBackup = !!ab.checked;
   save(); render(); closeSheet(); toast('Pengaturan tersimpan');
 }
 async function testNotif() {
@@ -1350,20 +1380,459 @@ async function testNotif() {
     toast('Tutup aplikasi, notifikasi muncul dalam 5 detik');
   } catch (e) { toast('Gagal menjadwalkan notifikasi tes'); }
 }
-async function exportData() {
-  const json = JSON.stringify(S, null, 2), name = `cadangan-video-affiliate-${new Date().toISOString().slice(0, 10)}.json`;
+
+// ---------- penyimpanan & cadangan json lokal ----------
+let backupDbPromise = null;
+let autoBackupTimer = null;
+let backupCacheList = [];
+
+function openBackupDB() {
+  if (backupDbPromise) return backupDbPromise;
+  backupDbPromise = new Promise((resolve, reject) => {
+    if (!window.indexedDB) { reject(new Error('no-idb')); return; }
+    const req = indexedDB.open(BACKUP_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(BACKUP_STORE)) db.createObjectStore(BACKUP_STORE, { keyPath: 'id' });
+      if (!db.objectStoreNames.contains(HANDLE_STORE)) db.createObjectStore(HANDLE_STORE, { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return backupDbPromise;
+}
+function getBackupMeta() {
+  try { return JSON.parse(localStorage.getItem(BACKUP_META_KEY) || 'null'); }
+  catch (e) { return null; }
+}
+function setBackupMeta(meta) {
+  try { localStorage.setItem(BACKUP_META_KEY, JSON.stringify(meta)); } catch (e) {}
+  const el = $('#backupStat');
+  if (el) el.textContent = backupStatusText();
+}
+function jsonByteSize(str) {
+  try { return new Blob([str]).size; } catch (e) { return str.length; }
+}
+function backupStatusText() {
+  const m = getBackupMeta();
+  if (!m || !m.savedAt) return 'Belum ada cadangan JSON tersimpan';
+  const dt = new Date(m.savedAt);
+  const when = isNaN(dt.getTime()) ? '' : `${dtfShort.format(dt)}, ${tf.format(dt)}`;
+  const size = formatBytes(m.size || 0);
+  const parts = [when, `${m.count ?? 0} video`, size].filter(Boolean).join(' · ');
+  return `Tersimpan: ${parts}${m.location ? ` (${m.location})` : ''}`;
+}
+function backupFileName(withTime = false) {
+  const now = new Date();
+  const y = now.getFullYear();
+  const mo = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  if (!withTime) return `cadangan-video-affiliate-${y}-${mo}-${d}.json`;
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  return `cadangan-video-affiliate-${y}-${mo}-${d}-${hh}${mm}${ss}.json`;
+}
+function buildBackupPayload() {
+  return JSON.stringify(S, null, 2);
+}
+function downloadJsonBlob(json, name) {
+  const url = URL.createObjectURL(new Blob([json], { type: 'application/json;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+const canUseSaveFilePicker = () => !native && !inIframe && typeof window.showSaveFilePicker === 'function';
+
+async function getLinkedJsonHandle() {
+  try {
+    const db = await openBackupDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(HANDLE_STORE, 'readonly');
+      const req = tx.objectStore(HANDLE_STORE).get('local-json');
+      req.onsuccess = () => resolve(req.result ? req.result.handle : null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) { return null; }
+}
+async function saveLinkedJsonHandle(handle) {
+  try {
+    const db = await openBackupDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(HANDLE_STORE, 'readwrite');
+      tx.objectStore(HANDLE_STORE).put({ id: 'local-json', handle, name: handle.name || 'cadangan.json', updatedAt: Date.now() });
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) {}
+}
+async function clearLinkedJsonHandle() {
+  try {
+    const db = await openBackupDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(HANDLE_STORE, 'readwrite');
+      tx.objectStore(HANDLE_STORE).delete('local-json');
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) {}
+  await renderBackupUI();
+  toast('Tautan file JSON dilepas');
+}
+async function writeToLinkedHandle(handle, json, requestPerm = false) {
+  if (!handle) return false;
+  try {
+    if (typeof handle.queryPermission === 'function') {
+      let perm = await handle.queryPermission({ mode: 'readwrite' });
+      if (perm !== 'granted' && requestPerm && typeof handle.requestPermission === 'function') {
+        perm = await handle.requestPermission({ mode: 'readwrite' });
+      }
+      if (perm !== 'granted') return false;
+    }
+    const w = await handle.createWritable();
+    await w.write(json);
+    await w.close();
+    return true;
+  } catch (e) { return false; }
+}
+
+async function writeAndroidLocalFile(fileName, json) {
+  if (!FS) return null;
+  const relPath = `${ANDROID_BACKUP_DIR}/${fileName}`;
+  for (const dir of ['DOCUMENTS', 'DATA']) {
+    try {
+      await FS.writeFile({ path: relPath, data: json, directory: dir, encoding: 'utf8', recursive: true });
+      return { directory: dir, path: relPath, location: dir === 'DOCUMENTS' ? `Dokumen/${relPath}` : `App/${relPath}` };
+    } catch (e) {}
+  }
+  return null;
+}
+async function putSnapshotRecord(rec) {
+  try {
+    const db = await openBackupDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(BACKUP_STORE, 'readwrite');
+      tx.objectStore(BACKUP_STORE).put(rec);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    const all = await getIdbSnapshots();
+    const manual = all.filter(x => !x.isAuto);
+    if (manual.length > MAX_BACKUP_SNAPSHOTS) {
+      const toDel = manual.slice(MAX_BACKUP_SNAPSHOTS);
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(BACKUP_STORE, 'readwrite');
+        const st = tx.objectStore(BACKUP_STORE);
+        toDel.forEach(item => st.delete(item.id));
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+  } catch (e) {}
+}
+async function getIdbSnapshots() {
+  try {
+    const db = await openBackupDB();
+    const rows = await new Promise((resolve, reject) => {
+      const tx = db.transaction(BACKUP_STORE, 'readonly');
+      const req = tx.objectStore(BACKUP_STORE).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+    return rows.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+  } catch (e) { return []; }
+}
+async function listLocalBackups() {
+  const out = [];
+  if (FS) {
+    for (const dir of ['DOCUMENTS', 'DATA']) {
+      try {
+        const res = await FS.readdir({ path: ANDROID_BACKUP_DIR, directory: dir });
+        const files = (res && res.files) || [];
+        for (const f of files) {
+          const fname = typeof f === 'string' ? f : (f.name || '');
+          if (!fname.toLowerCase().endsWith('.json')) continue;
+          const mtime = (typeof f === 'object' && f.mtime) ? Number(f.mtime) : 0;
+          const size = (typeof f === 'object' && f.size) ? Number(f.size) : 0;
+          out.push({
+            id: `fs:${dir}:${fname}`,
+            source: 'fs',
+            directory: dir,
+            path: `${ANDROID_BACKUP_DIR}/${fname}`,
+            name: fname,
+            location: dir === 'DOCUMENTS' ? `Dokumen/${ANDROID_BACKUP_DIR}` : 'Penyimpanan internal app',
+            savedAt: mtime || 0,
+            size,
+            count: null,
+            isAuto: fname === ANDROID_AUTO_FILE
+          });
+        }
+        if (out.length) break;
+      } catch (e) {}
+    }
+  }
+  const fsNames = new Set(out.map(x => x.name));
+  const idb = await getIdbSnapshots();
+  idb.forEach(r => {
+    if (fsNames.has(r.name)) return;
+    out.push({
+      id: `idb:${r.id}`,
+      rawId: r.id,
+      source: 'idb',
+      name: r.name,
+      location: r.location || 'Penyimpanan lokal browser',
+      savedAt: r.savedAt || 0,
+      size: r.size || 0,
+      count: typeof r.count === 'number' ? r.count : null,
+      json: r.json,
+      isAuto: !!r.isAuto
+    });
+  });
+  out.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+  backupCacheList = out;
+  return out;
+}
+
+function scheduleAutoBackup() {
+  if (S.set.autoBackup === false) return;
+  if (autoBackupTimer) clearTimeout(autoBackupTimer);
+  autoBackupTimer = setTimeout(() => { runAutoBackup(); }, 900);
+}
+async function runAutoBackup() {
+  if (S.set.autoBackup === false) return;
+  const json = buildBackupPayload();
+  const size = jsonByteSize(json);
+  const savedAt = Date.now();
+  const count = S.videos.length;
+  let location = 'Lokal (otomatis)';
+
+  if (FS) {
+    const written = await writeAndroidLocalFile(ANDROID_AUTO_FILE, json);
+    if (written) location = written.location;
+  }
+  const handle = await getLinkedJsonHandle();
+  if (handle) {
+    const ok = await writeToLinkedHandle(handle, json, false);
+    if (ok) location = handle.name || 'File JSON tertaut';
+  }
+  await putSnapshotRecord({
+    id: 'auto-latest',
+    name: ANDROID_AUTO_FILE,
+    json,
+    size,
+    count,
+    savedAt,
+    location,
+    isAuto: true
+  });
+  setBackupMeta({ savedAt, name: ANDROID_AUTO_FILE, location, count, size, source: 'auto' });
+  if (sheetOpen && $('#backupHistory')) renderBackupUI();
+}
+
+async function createManualSnapshot() {
+  const json = buildBackupPayload();
+  const size = jsonByteSize(json);
+  const savedAt = Date.now();
+  const name = backupFileName(true);
+  const count = S.videos.length;
+  let location = 'Penyimpanan lokal aplikasi';
+  if (FS) {
+    const written = await writeAndroidLocalFile(name, json);
+    if (written) {
+      location = written.location;
+      setBackupMeta({ savedAt, name, location, count, size, source: 'fs' });
+      await renderBackupUI();
+      toast(`Cadangan tersimpan di ${written.location}`);
+      return;
+    }
+  }
+  await putSnapshotRecord({
+    id: `manual-${savedAt}`,
+    name,
+    json,
+    size,
+    count,
+    savedAt,
+    location,
+    isAuto: false
+  });
+  setBackupMeta({ savedAt, name, location, count, size, source: 'idb' });
+  await renderBackupUI();
+  toast('Cadangan JSON lokal tersimpan');
+}
+
+async function saveJsonToDevice() {
+  const json = buildBackupPayload();
+  const name = backupFileName(false);
+  const size = jsonByteSize(json);
+  const savedAt = Date.now();
+  const count = S.videos.length;
+
+  // 1. Android APK: gunakan dialog SAF (ACTION_CREATE_DOCUMENT) agar bisa pilih folder HP sendiri
+  if (hasNativeJsonSave()) {
+    try {
+      const r = await FolderSync.saveJsonFile({ fileName: name, content: json });
+      if (r && r.cancelled) return;
+      if (r && r.saved) {
+        const savedName = r.fileName || name;
+        setBackupMeta({ savedAt, name: savedName, location: `Storage HP/${savedName}`, count, size: r.size || size, source: 'saf' });
+        toast(`JSON tersimpan di HP: ${savedName}`);
+        return;
+      }
+    } catch (e) {
+      toast('Gagal membuka pemilih lokasi. Menyimpan ke folder Dokumen...');
+    }
+  }
+  // 2. Android APK fallback: simpan langsung ke Dokumen/KontenManajemen
+  if (FS) {
+    const written = await writeAndroidLocalFile(name, json);
+    if (written) {
+      setBackupMeta({ savedAt, name, location: written.location, count, size, source: 'fs' });
+      await renderBackupUI();
+      toast(`JSON tersimpan di ${written.location}`);
+      return;
+    }
+  }
+  // 3. Browser dengan File System Access API (bisa pilih folder & simpan langsung)
+  if (canUseSaveFilePicker()) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: name,
+        types: [{ description: 'File Cadangan JSON', accept: { 'application/json': ['.json'] } }]
+      });
+      const ok = await writeToLinkedHandle(handle, json, true);
+      if (ok) {
+        await saveLinkedJsonHandle(handle);
+        const savedName = handle.name || name;
+        setBackupMeta({ savedAt, name: savedName, location: `File lokal/${savedName}`, count, size, source: 'handle' });
+        await renderBackupUI();
+        toast(`JSON tersimpan & ditautkan: ${savedName}`);
+        return;
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+  }
+  // 4. Fallback universal: unduh langsung file JSON + simpan snapshot lokal
+  downloadJsonBlob(json, name);
+  await putSnapshotRecord({
+    id: `manual-${savedAt}`,
+    name,
+    json,
+    size,
+    count,
+    savedAt,
+    location: 'Unduhan perangkat',
+    isAuto: false
+  });
+  setBackupMeta({ savedAt, name, location: 'Unduhan perangkat', count, size, source: 'download' });
+  await renderBackupUI();
+  toast('File JSON diekspor ke perangkat');
+}
+
+async function shareJsonData() {
+  const json = buildBackupPayload();
+  const name = backupFileName(false);
   if (FS && Share) {
     try {
       const r = await FS.writeFile({ path: name, data: json, directory: 'CACHE', encoding: 'utf8' });
       await Share.share({ title: 'Cadangan Konten Manajemen', files: [r.uri] });
-    } catch (e) { toast('Cadangan dibatalkan atau gagal'); }
+      return;
+    } catch (e) { toast('Berbagi cadangan dibatalkan atau gagal'); return; }
+  }
+  await exportData();
+}
+
+async function exportData() {
+  const json = buildBackupPayload();
+  const name = backupFileName(false);
+  const size = jsonByteSize(json);
+  const savedAt = Date.now();
+  const count = S.videos.length;
+  downloadJsonBlob(json, name);
+  setBackupMeta({ savedAt, name, location: 'Unduhan perangkat', count, size, source: 'download' });
+  toast('File cadangan JSON diunduh');
+}
+
+async function readBackupEntry(entry) {
+  if (!entry) return null;
+  if (entry.source === 'idb') return entry.json || null;
+  if (entry.source === 'fs' && FS) {
+    try {
+      const res = await FS.readFile({ path: entry.path, directory: entry.directory, encoding: 'utf8' });
+      return typeof res.data === 'string' ? res.data : null;
+    } catch (e) { return null; }
+  }
+  return null;
+}
+
+async function renderBackupUI() {
+  const statEl = $('#backupStat');
+  if (statEl) statEl.textContent = backupStatusText();
+
+  const linkRow = $('#backupLinkedRow');
+  if (linkRow) {
+    const handle = await getLinkedJsonHandle();
+    if (handle) {
+      linkRow.hidden = false;
+      linkRow.className = 'backup-link-row';
+      linkRow.innerHTML = `<span>Tertaut: <b>${esc(handle.name || 'cadangan.json')}</b></span><button type="button" class="backup-btn dng" data-act="unlinkjson">Putus</button>`;
+    } else {
+      linkRow.hidden = true;
+      linkRow.innerHTML = '';
+    }
+  }
+
+  const listEl = $('#backupHistory');
+  const cntEl = $('#backupCountLbl');
+  if (!listEl) return;
+  const items = await listLocalBackups();
+  if (cntEl) cntEl.textContent = items.length ? `${items.length} file` : '';
+  if (!items.length) {
+    listEl.innerHTML = '<p class="hint" style="margin:2px 0 0">Belum ada riwayat cadangan lokal.</p>';
     return;
   }
-  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
-  const a = document.createElement('a');
-  a.href = url; a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  toast('File cadangan diunduh');
+  listEl.innerHTML = items.map((it, idx) => {
+    const dt = it.savedAt ? new Date(it.savedAt) : null;
+    const when = dt && !isNaN(dt.getTime()) ? `${dtfShort.format(dt)}, ${tf.format(dt)}` : it.name;
+    const title = it.isAuto ? 'Cadangan otomatis' : it.name;
+    const meta = [when, it.count != null ? `${it.count} video` : '', formatBytes(it.size || 0), it.location].filter(Boolean).join(' · ');
+    return `<div class="backup-item">
+      <div class="backup-info">
+        <b>${esc(title)}</b>
+        <span>${esc(meta)}</span>
+      </div>
+      <div class="backup-actions">
+        <button type="button" class="backup-btn" data-act="bkrestore" data-i="${idx}">Pulihkan</button>
+        <button type="button" class="backup-btn ico" data-act="bkdl" data-i="${idx}" aria-label="Unduh ${esc(it.name)}" title="Unduh JSON">${I.download}</button>
+        <button type="button" class="backup-btn ico dng" data-act="bkdel" data-i="${idx}" aria-label="Hapus ${esc(it.name)}" title="Hapus">${I.trash}</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function deleteBackupEntry(entry) {
+  if (!entry) return;
+  if (entry.source === 'fs' && FS) {
+    try { await FS.deleteFile({ path: entry.path, directory: entry.directory }); } catch (e) {}
+  } else if (entry.source === 'idb') {
+    try {
+      const db = await openBackupDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(BACKUP_STORE, 'readwrite');
+        tx.objectStore(BACKUP_STORE).delete(entry.rawId);
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (e) {}
+  }
+  await renderBackupUI();
+  toast('Cadangan lokal dihapus');
 }
 function linkMediaStatusText() {
   if (!S.videos.length) return 'Belum ada data video';
@@ -1897,6 +2366,45 @@ async function batchMatchVideos(fileList, { silent = false, partialAccess = fals
     $('#folderScrim').hidden = false;
   }
 }
+function restoreFromJsonObject(d) {
+  if (!d || !Array.isArray(d.videos)) {
+    toast('File cadangan tidak valid');
+    return;
+  }
+  askConfirm({
+    title: 'Pulihkan cadangan?',
+    message: `Semua data saat ini akan diganti dengan cadangan ini (${d.videos.length} video).`,
+    confirmLabel: 'Pulihkan',
+    onConfirm: async () => {
+      scannedFolders = [];
+      S = normalizeState(d);
+      S.videos.forEach(v => { if (!v.srcSize && v.localSize) v.srcSize = v.localSize; delete v.localUri; delete v.localPath; delete v.localSize; });
+      pruneExpiredUploaded(false);
+      save(); render(); closeSheet();
+      const unlinked = S.videos.filter(v => !hasMedia(v)).length;
+      if (unlinked > 0 && hasNativeAutoScan()) {
+        const autoDone = await autoSyncDeviceVideos({ silent: true });
+        const stillUnlinked = S.videos.filter(v => !hasMedia(v)).length;
+        if (autoDone && stillUnlinked === 0) return;
+        askConfirm({
+          title: 'Cari & sinkronkan video otomatis?',
+          message: `Cadangan dipulihkan. Ada ${stillUnlinked} video yang belum terhubung. Aplikasi dapat mencari langsung di penyimpanan HP Anda tanpa pilih folder.`,
+          confirmLabel: 'Cari otomatis',
+          onConfirm: () => { autoSyncDeviceVideos({ silent: false }); }
+        });
+      } else if (unlinked > 0) {
+        askConfirm({
+          title: 'Sinkronkan folder video?',
+          message: `Cadangan dipulihkan. Ada ${unlinked} video yang belum punya file lokal. Pilih 1 folder berisi video Anda agar semua otomatis terhubung & siap diputar.`,
+          confirmLabel: 'Pilih folder',
+          onConfirm: () => { syncFolder(); }
+        });
+      } else {
+        toast('Cadangan dipulihkan');
+      }
+    }
+  });
+}
 function importData(e) {
   const f = e.target.files[0]; if (!f) return;
   const r = new FileReader();
@@ -1904,39 +2412,7 @@ function importData(e) {
     try {
       const d = JSON.parse(r.result);
       if (!d || !Array.isArray(d.videos)) throw 0;
-      askConfirm({
-        title: 'Pulihkan cadangan?',
-        message: `Semua data saat ini akan diganti dengan cadangan ini (${d.videos.length} video).`,
-        confirmLabel: 'Pulihkan',
-        onConfirm: async () => {
-          scannedFolders = [];
-          S = normalizeState(d);
-          S.videos.forEach(v => { if (!v.srcSize && v.localSize) v.srcSize = v.localSize; delete v.localUri; delete v.localPath; delete v.localSize; });
-          pruneExpiredUploaded(false);
-          save(); render(); closeSheet();
-          const unlinked = S.videos.filter(v => !hasMedia(v)).length;
-          if (unlinked > 0 && hasNativeAutoScan()) {
-            const autoDone = await autoSyncDeviceVideos({ silent: true });
-            const stillUnlinked = S.videos.filter(v => !hasMedia(v)).length;
-            if (autoDone && stillUnlinked === 0) return;
-            askConfirm({
-              title: 'Cari & sinkronkan video otomatis?',
-              message: `Cadangan dipulihkan. Ada ${stillUnlinked} video yang belum terhubung. Aplikasi dapat mencari langsung di penyimpanan HP Anda tanpa pilih folder.`,
-              confirmLabel: 'Cari otomatis',
-              onConfirm: () => { autoSyncDeviceVideos({ silent: false }); }
-            });
-          } else if (unlinked > 0) {
-            askConfirm({
-              title: 'Sinkronkan folder video?',
-              message: `Cadangan dipulihkan. Ada ${unlinked} video yang belum punya file lokal. Pilih 1 folder berisi video Anda agar semua otomatis terhubung & siap diputar.`,
-              confirmLabel: 'Pilih folder',
-              onConfirm: () => { syncFolder(); }
-            });
-          } else {
-            toast('Cadangan dipulihkan');
-          }
-        }
-      });
+      restoreFromJsonObject(d);
     } catch (x) { toast('File cadangan tidak valid'); }
     e.target.value = '';
   };
@@ -2218,6 +2694,47 @@ document.addEventListener('click', async e => {
     case 'exact': if (!LN) { toast('Hanya tersedia di aplikasi Android'); break; } try { await LN.changeExactNotificationSetting(); } catch (x) {} notifStatus(); break;
     case 'testnotif': testNotif(); break;
     case 'export': exportData(); break;
+    case 'exportlocal': saveJsonToDevice(); break;
+    case 'snapshotnow': createManualSnapshot(); break;
+    case 'sharejson': shareJsonData(); break;
+    case 'unlinkjson': clearLinkedJsonHandle(); break;
+    case 'bkrestore': {
+      const entry = backupCacheList[+b.dataset.i];
+      if (!entry) break;
+      const raw = await readBackupEntry(entry);
+      if (!raw) { toast('Gagal membaca cadangan lokal'); break; }
+      try { restoreFromJsonObject(JSON.parse(raw)); } catch (x) { toast('File cadangan tidak valid'); }
+      break;
+    }
+    case 'bkdl': {
+      const entry = backupCacheList[+b.dataset.i];
+      if (!entry) break;
+      const raw = await readBackupEntry(entry);
+      if (!raw) { toast('Gagal membaca cadangan lokal'); break; }
+      const outName = entry.name || backupFileName(false);
+      if (hasNativeJsonSave()) {
+        try {
+          const r = await FolderSync.saveJsonFile({ fileName: outName, content: raw });
+          if (r && r.saved) toast(`JSON tersimpan di HP: ${r.fileName || outName}`);
+          break;
+        } catch (x) {}
+      }
+      downloadJsonBlob(raw, outName);
+      toast('File cadangan JSON diunduh');
+      break;
+    }
+    case 'bkdel': {
+      const entry = backupCacheList[+b.dataset.i];
+      if (!entry) break;
+      askConfirm({
+        title: 'Hapus cadangan lokal?',
+        message: `Cadangan "${entry.isAuto ? 'Cadangan otomatis' : entry.name}" akan dihapus dari riwayat lokal.`,
+        confirmLabel: 'Hapus',
+        danger: true,
+        onConfirm: () => { deleteBackupEntry(entry); }
+      });
+      break;
+    }
     case 'batchlink': openFolderModal(); break;
     case 'autoscanhp': autoSyncDeviceVideos({ silent: false }); break;
     case 'closefolder': closeFolderModal(); break;
