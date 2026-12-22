@@ -707,6 +707,44 @@ public class FolderSyncPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void resolveMediaName(PluginCall call) {
+        if (hasAnyVideoPermission()) {
+            doResolveMediaName(call);
+            return;
+        }
+        String alias = Build.VERSION.SDK_INT >= 33 ? "video" : "storage";
+        requestPermissionForAlias(alias, call, "onResolvePermResult");
+    }
+
+    @PermissionCallback
+    private void onResolvePermResult(PluginCall call) {
+        if (call == null) return;
+        if (hasAnyVideoPermission()) doResolveMediaName(call);
+        else call.resolve(new JSObject());
+    }
+
+    private void doResolveMediaName(PluginCall call) {
+        JSObject res = new JSObject();
+        Cursor c = null;
+        try {
+            Uri uri = ContentUris.withAppendedId(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                Long.parseLong(call.getString("mediaId", "")));
+            c = getContext().getContentResolver().query(uri, new String[]{
+                MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.SIZE
+            }, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                res.put("name", c.getString(0));
+                res.put("size", c.getLong(1));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        call.resolve(res);
+    }
+
+    @PluginMethod
     public void checkMediaPermission(PluginCall call) {
         JSObject res = new JSObject();
         res.put("granted", hasAnyVideoPermission());

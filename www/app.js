@@ -185,6 +185,7 @@ async function hydrateMediaIds() {
     mediaIds.clear();
     keys.forEach(k => mediaIds.add(+k));
     render();
+    await backfillSizes();
   } catch (e) {}
 }
 function formatBytes(n) {
@@ -1121,12 +1122,13 @@ function openForm(id) {
   $('#fTag').oninput = updateTagPreview;
   $('#fVideo').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
-    draft.file = f.name;
+    const name = await realFileName(f);
+    draft.file = name;
     draft.videoFile = f;
     const fj = $('#fJudul');
-    if (fj) fj.value = f.name;
+    if (fj) fj.value = name;
     const sizeTxt = formatBytes(f.size);
-    $('#fFile').textContent = sizeTxt ? `${f.name} · ${sizeTxt}` : f.name;
+    $('#fFile').textContent = sizeTxt ? `${name} · ${sizeTxt}` : name;
     const t = await makeThumb(f);
     if (t) { draft.thumb = t; } else toast('Cover tidak bisa dibuat otomatis. Pilih gambar cover.');
     setThumbPreview();
@@ -1215,6 +1217,7 @@ async function saveForm() {
     S.videos.push(Object.assign({ id: targetId, created: Date.now() }, o));
   }
   const vidFile = draft.videoFile;
+  if (vidFile) get(targetId).srcSize = vidFile.size || 0;
   save(); render(); closeSheet();
   if (vidFile) {
     const ok = await saveVideoFile(targetId, vidFile);
@@ -1247,7 +1250,8 @@ async function duplicateSchedule(id) {
     remind: v.remind == null ? null : v.remind,
     status: 'siap',
     thumb: v.thumb || '',
-    file: v.file || ''
+    file: v.file || '',
+    srcSize: v.srcSize || 0
   });
   save();
   if (native && v.localPath && hasNativeFolderSync()) {
@@ -1409,9 +1413,25 @@ function buildFileIndex(files) {
 }
 function findBestVideoMatch(v, idx) {
   const cands = [v.file, v.judul].filter(Boolean);
+  // 1. Ukuran byte persis: tetap cocok walau nama berbeda.
+  const size = v.srcSize || v.localSize || 0;
+  if (size) {
+    const same = idx.files.filter(f => f.size === size);
+    if (same.length) {
+      const names = cands.map(cleanFileName);
+      return same.find(f => names.includes(cleanFileName(f.name))) || same[0];
+    }
+  }
   for (const c of cands) {
     const ex = cleanFileName(c);
     if (idx.byExact.has(ex)) return pickBestCandidate(idx.byExact.get(ex));
+  }
+  // Nama alias angka = ID MediaStore (hanya berlaku di HP yang sama).
+  for (const c of cands) {
+    const id = aliasId(c);
+    if (!id) continue;
+    const hit = idx.files.find(f => String(f.nativeUri || '').endsWith(`/video/media/${id}`));
+    if (hit) return hit;
   }
   for (const c of cands) {
     const st = normBaseName(c);
@@ -1431,6 +1451,28 @@ function findBestVideoMatch(v, idx) {
     if (hits.length) return pickBestCandidate(hits);
   }
   return null;
+}
+// Pemilih media Android sering memberi nama alias angka (mis. 1000012345.mp4), bukan nama asli.
+const aliasId = name => (cleanFileName(name).match(/^(\d+)\.[a-z0-9]+$/) || [])[1] || '';
+async function realFileName(f) {
+  const id = aliasId(f.name);
+  if (!id || !hasNativeFolderSync() || typeof FolderSync.resolveMediaName !== 'function') return f.name;
+  try {
+    const r = await FolderSync.resolveMediaName({ mediaId: id });
+    if (r && r.name && (!r.size || !f.size || r.size === f.size)) return r.name;
+  } catch (e) {}
+  return f.name;
+}
+// Isi ukuran file untuk data lama, supaya ikut tersimpan di cadangan JSON.
+async function backfillSizes() {
+  let dirty = false;
+  for (const v of S.videos) {
+    if (v.srcSize) continue;
+    let size = v.localSize || 0;
+    if (!size && mediaIds.has(v.id)) { const rec = await getVideoFile(v.id); size = rec ? rec.size || 0 : 0; }
+    if (size) { v.srcSize = size; dirty = true; }
+  }
+  if (dirty) save();
 }
 const VIDEO_EXT_RE = /\.(mp4|mov|m4v|mkv|webm|avi|3gp)$/i;
 const isVideoFile = f => !!f && ((f.type && f.type.startsWith('video/')) || VIDEO_EXT_RE.test(f.name || ''));
@@ -1869,7 +1911,7 @@ function importData(e) {
         onConfirm: async () => {
           scannedFolders = [];
           S = normalizeState(d);
-          S.videos.forEach(v => { delete v.localUri; delete v.localPath; delete v.localSize; });
+          S.videos.forEach(v => { if (!v.srcSize && v.localSize) v.srcSize = v.localSize; delete v.localUri; delete v.localPath; delete v.localSize; });
           pruneExpiredUploaded(false);
           save(); render(); closeSheet();
           const unlinked = S.videos.filter(v => !hasMedia(v)).length;
@@ -2231,17 +2273,18 @@ $('#playerPick').addEventListener('change', async e => {
   const f = e.target.files[0];
   e.target.value = '';
   if (!f || playerCur == null) return;
+  const name = await realFileName(f);
   if (playerCur === '__draft') {
-    draft.file = f.name;
+    draft.file = name;
     draft.videoFile = f;
     const fj = $('#fJudul');
-    if (fj) fj.value = f.name;
+    if (fj) fj.value = name;
     const ff = $('#fFile');
-    if (ff) ff.textContent = formatBytes(f.size) ? `${f.name} · ${formatBytes(f.size)}` : f.name;
+    if (ff) ff.textContent = formatBytes(f.size) ? `${name} · ${formatBytes(f.size)}` : name;
     const t = await makeThumb(f);
     if (t) draft.thumb = t;
     setThumbPreview();
-    openPlayerWithFile(f, f.name);
+    openPlayerWithFile(f, name);
     return;
   }
   const v = get(playerCur);
@@ -2250,8 +2293,9 @@ $('#playerPick').addEventListener('change', async e => {
     try { await FolderSync.deleteLocalFile({ path: v.localPath }); } catch (err) {}
   }
   delete v.localUri; delete v.localPath; delete v.localSize;
-  v.file = f.name;
-  v.judul = f.name;
+  v.file = name;
+  v.judul = name;
+  v.srcSize = f.size || 0;
   const saved = await saveVideoFile(playerCur, f);
   if (!v.thumb) {
     const t = await makeThumb(f);
