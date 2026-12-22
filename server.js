@@ -27,4 +27,7 @@ app.use((req, res) => {
 
 app.listen(PORT, HOST, () => {
   console.log(`Konten Manajemen listening on http://${HOST}:${PORT}`);
+  if (process.platform === 'win32' && !process.env.NO_OPEN) {
+    require('child_process').exec(`start http://localhost:${PORT}`);
+  }
 });
