@@ -1367,12 +1367,76 @@ function linkMediaStatusText() {
   if (!unlinked) return 'Semua video sudah terhubung & siap diputar';
   return `${unlinked} dari ${S.videos.length} video belum terhubung file lokal`;
 }
+function cleanFileName(raw) {
+  let s = String(raw || '').trim();
+  try { s = decodeURIComponent(s); } catch (e) {}
+  s = s.replace(/^.*[\\/]/, '');
+  if (s.normalize) s = s.normalize('NFKC');
+  return s.trim().toLowerCase();
+}
 function normBaseName(name) {
-  return String(name || '').trim().toLowerCase().replace(/\.[^.]+$/, '').replace(/\s+/g, ' ');
+  return cleanFileName(name)
+    .replace(/\.[^.]+$/, '')
+    .replace(/\s*\(\d+\)$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function normCompactKey(name) {
+  return normBaseName(name)
+    .replace(/[-_.\s]+copy\d*$/i, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+function pickBestCandidate(list) {
+  if (!list || !list.length) return null;
+  if (list.length === 1) return list[0];
+  return list.slice().sort((a, b) => (b.size || 0) - (a.size || 0))[0];
+}
+function buildFileIndex(files) {
+  const byExact = new Map();
+  const byStem = new Map();
+  const byCompact = new Map();
+  const push = (map, k, f) => {
+    if (!k) return;
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(f);
+  };
+  for (const f of files) {
+    push(byExact, cleanFileName(f.name), f);
+    push(byStem, normBaseName(f.name), f);
+    push(byCompact, normCompactKey(f.name), f);
+  }
+  return { byExact, byStem, byCompact, files };
+}
+function findBestVideoMatch(v, idx) {
+  const cands = [v.file, v.judul].filter(Boolean);
+  for (const c of cands) {
+    const ex = cleanFileName(c);
+    if (idx.byExact.has(ex)) return pickBestCandidate(idx.byExact.get(ex));
+  }
+  for (const c of cands) {
+    const st = normBaseName(c);
+    if (st && idx.byStem.has(st)) return pickBestCandidate(idx.byStem.get(st));
+  }
+  for (const c of cands) {
+    const ck = normCompactKey(c);
+    if (ck.length >= 3 && idx.byCompact.has(ck)) return pickBestCandidate(idx.byCompact.get(ck));
+  }
+  for (const c of cands) {
+    const ck = normCompactKey(c);
+    if (ck.length < 6) continue;
+    const hits = idx.files.filter(f => {
+      const fk = normCompactKey(f.name);
+      return fk.length >= 6 && (fk.includes(ck) || ck.includes(fk));
+    });
+    if (hits.length) return pickBestCandidate(hits);
+  }
+  return null;
 }
 const VIDEO_EXT_RE = /\.(mp4|mov|m4v|mkv|webm|avi|3gp)$/i;
 const isVideoFile = f => !!f && ((f.type && f.type.startsWith('video/')) || VIDEO_EXT_RE.test(f.name || ''));
 let scannedFolders = [];
+let diagFiles = [];
+let diagMeta = { matched: 0, totalFound: 0, partialAccess: false };
 async function collectDirVideos(dirHandle, out = [], relDir = '') {
   const curDir = relDir ? `${relDir}/${dirHandle.name}` : (dirHandle.name || 'Folder terpilih');
   for await (const entry of dirHandle.values()) {
@@ -1390,23 +1454,10 @@ async function collectDirVideos(dirHandle, out = [], relDir = '') {
 function folderMatchCount(files) {
   const targets = S.videos.filter(v => !hasMedia(v));
   if (!targets.length) return 0;
-  const exactSet = new Set();
-  const stemCounts = new Map();
-  for (const f of files) {
-    exactSet.add(String(f.name || '').trim().toLowerCase());
-    const st = normBaseName(f.name);
-    if (st) stemCounts.set(st, (stemCounts.get(st) || 0) + 1);
-  }
+  const idx = buildFileIndex(files);
   let n = 0;
   for (const v of targets) {
-    const cands = [v.file, v.judul].filter(Boolean);
-    const hit = cands.some(c => {
-      const ex = String(c).trim().toLowerCase();
-      if (exactSet.has(ex)) return true;
-      const st = normBaseName(c);
-      return st && stemCounts.get(st) === 1;
-    });
-    if (hit) n++;
+    if (findBestVideoMatch(v, idx)) n++;
   }
   return n;
 }
@@ -1538,8 +1589,7 @@ async function applyScannedEntries(entries) {
   setFolderScanMsg('');
   if (groups.length === 1) {
     scannedFolders = [];
-    closeFolderModal();
-    await batchMatchVideos(groups[0].files);
+    await batchMatchVideos(groups[0].files, { openDiagOnUnmatched: true });
     return;
   }
   scannedFolders = groups;
@@ -1576,6 +1626,7 @@ async function autoSyncDeviceVideos({ silent = false } = {}) {
       name: f.name || 'video.mp4',
       type: f.mimeType || 'video/mp4',
       size: f.size || 0,
+      folder: f.folder || '',
       nativeUri: f.uri || ''
     })).filter(f => f.nativeUri);
     if (!files.length) {
@@ -1588,9 +1639,8 @@ async function autoSyncDeviceVideos({ silent = false } = {}) {
     if (!silent) {
       setFolderScanMsg('');
       scannedFolders = [];
-      closeFolderModal();
     }
-    await batchMatchVideos(files, { silent });
+    await batchMatchVideos(files, { silent, partialAccess: !!(res && res.partialAccess), openDiagOnUnmatched: !silent });
     return true;
   } catch (err) {
     if (!silent) {
@@ -1602,16 +1652,54 @@ async function autoSyncDeviceVideos({ silent = false } = {}) {
     autoScanBusy = false;
   }
 }
+function renderDiagStage() {
+  const sumEl = $('#diagSummary');
+  const warnEl = $('#diagPartialWarn');
+  const listEl = $('#diagList');
+  if (!listEl) return;
+  const unmatched = S.videos.filter(v => !hasMedia(v));
+  if (sumEl) {
+    sumEl.innerHTML = `Ditemukan <b>${diagMeta.totalFound}</b> video · <b>${diagMeta.matched}</b> tersinkron · <b>${unmatched.length}</b> belum cocok`;
+  }
+  if (warnEl) warnEl.hidden = !diagMeta.partialAccess;
+  if (!unmatched.length) {
+    listEl.innerHTML = '<div class="diag-empty">Semua video sudah terhubung &amp; siap diputar.</div>';
+    return;
+  }
+  const opts = diagFiles
+    .map((f, idx) => `<option value="${idx}">${esc(f.name)}${f.folder ? ` (${esc(f.folder)})` : ''}</option>`)
+    .join('');
+  listEl.innerHTML = unmatched.map(v => `
+    <div class="diag-card">
+      <div class="diag-title">${esc(v.judul || 'Tanpa judul')}</div>
+      <div class="diag-expected">Nama tercatat: ${esc(v.file || v.judul || '-')}</div>
+      ${diagFiles.length ? `
+      <div class="diag-row">
+        <select class="in" id="diagSel_${v.id}" aria-label="Pilih file untuk ${esc(v.judul)}">
+          <option value="">Pilih file dari daftar (${diagFiles.length})...</option>
+          ${opts}
+        </select>
+        <button type="button" class="mini" data-act="diaglink" data-id="${v.id}">Hubungkan</button>
+      </div>` : '<div class="diag-expected">Tidak ada file video terdeteksi. Coba pilih folder manual.</div>'}
+    </div>
+  `).join('');
+}
 function showFolderStage(stage) {
+  const isPick = stage === 'pick';
   const isList = stage === 'list';
-  $('#folderStagePick').hidden = isList;
-  $('#folderFootPick').hidden = isList;
+  const isDiag = stage === 'diag';
+  $('#folderStagePick').hidden = !isPick;
+  $('#folderFootPick').hidden = !isPick;
   $('#folderStageList').hidden = !isList;
   $('#folderFootList').hidden = !isList;
-  $('#folderSub').textContent = isList
-    ? 'Centang folder yang ingin disinkronkan'
-    : 'Cari otomatis di HP atau pilih folder';
-  if (!isList) syncFolderPickerMode();
+  $('#folderStageDiag').hidden = !isDiag;
+  $('#folderFootDiag').hidden = !isDiag;
+  $('#folderSub').textContent = isDiag
+    ? 'Hubungkan manual video yang namanya berbeda'
+    : isList
+      ? 'Centang folder yang ingin disinkronkan'
+      : 'Cari otomatis di HP atau pilih folder';
+  if (isPick) syncFolderPickerMode();
 }
 function openFolderModal() {
   if (!S.videos.length) { toast('Belum ada data video untuk disinkronkan'); return; }
@@ -1693,23 +1781,40 @@ async function syncSelectedFolders() {
   }
   if (!selectedFiles.length) { toast('Pilih minimal 1 folder'); return; }
   scannedFolders = [];
-  closeFolderModal();
-  await batchMatchVideos(selectedFiles);
+  await batchMatchVideos(selectedFiles, { openDiagOnUnmatched: true });
 }
-async function batchMatchVideos(fileList, { silent = false } = {}) {
+async function linkSingleVideoFile(v, hit) {
+  if (!v || !hit) return false;
+  if (hit.nativeUri && hasNativeFolderSync()) {
+    try {
+      const r = await FolderSync.copyToLocal({ sourceUri: hit.nativeUri, id: String(v.id), fileName: hit.name });
+      if (!r || !r.uri) return false;
+      v.localUri = r.uri;
+      v.localPath = r.path || '';
+      v.localSize = r.size || hit.size || 0;
+      if (!v.file) v.file = hit.name;
+      if (!v.thumb) {
+        try {
+          const tr = await FolderSync.makeThumb({ uri: r.uri });
+          if (tr && tr.dataUrl) v.thumb = tr.dataUrl;
+        } catch (e) {}
+      }
+      return true;
+    } catch (e) { return false; }
+  }
+  const ok = await saveVideoFile(v.id, hit);
+  if (!ok) return false;
+  if (!v.file) v.file = hit.name;
+  if (!v.thumb) {
+    const th = await makeThumb(hit);
+    if (th) v.thumb = th;
+  }
+  return true;
+}
+async function batchMatchVideos(fileList, { silent = false, partialAccess = false, openDiagOnUnmatched = false } = {}) {
   const files = Array.from(fileList || []).filter(isVideoFile);
   if (!files.length) { if (!silent) toast('Tidak ditemukan file video di folder tersebut'); return; }
-  const byExact = new Map();
-  const byStem = new Map();
-  for (const f of files) {
-    const exact = String(f.name || '').trim().toLowerCase();
-    if (exact && !byExact.has(exact)) byExact.set(exact, f);
-    const stem = normBaseName(f.name);
-    if (stem) {
-      if (!byStem.has(stem)) byStem.set(stem, f);
-      else byStem.set(stem, null); // ambigu, jangan asal cocokkan
-    }
-  }
+  const idx = buildFileIndex(files);
   const targets = S.videos.filter(v => !hasMedia(v));
   if (!targets.length) {
     if (!silent) toast('Semua video sudah tersinkron');
@@ -1719,46 +1824,12 @@ async function batchMatchVideos(fileList, { silent = false } = {}) {
   let dirty = false;
   if (!silent) toast(`Menyinkronkan ${files.length} video...`);
   for (const v of targets) {
-    const candidates = [v.file, v.judul].filter(Boolean);
-    let hit = null;
-    for (const c of candidates) {
-      const exact = String(c).trim().toLowerCase();
-      if (byExact.has(exact)) { hit = byExact.get(exact); break; }
-    }
-    if (!hit) {
-      for (const c of candidates) {
-        const stem = normBaseName(c);
-        if (stem && byStem.get(stem)) { hit = byStem.get(stem); break; }
-      }
-    }
+    const hit = findBestVideoMatch(v, idx);
     if (!hit) continue;
-    if (hit.nativeUri && hasNativeFolderSync()) {
-      try {
-        const r = await FolderSync.copyToLocal({ sourceUri: hit.nativeUri, id: String(v.id), fileName: hit.name });
-        if (!r || !r.uri) continue;
-        v.localUri = r.uri;
-        v.localPath = r.path || '';
-        v.localSize = r.size || hit.size || 0;
-        dirty = true;
-        matched++;
-        if (!v.file) { v.file = hit.name; dirty = true; }
-        if (!v.thumb) {
-          try {
-            const tr = await FolderSync.makeThumb({ uri: r.uri });
-            if (tr && tr.dataUrl) { v.thumb = tr.dataUrl; dirty = true; }
-          } catch (e) {}
-        }
-      } catch (e) { continue; }
-    } else {
-      const ok = await saveVideoFile(v.id, hit);
-      if (!ok) continue;
-      matched++;
-      if (!v.file) { v.file = hit.name; dirty = true; }
-      if (!v.thumb) {
-        const th = await makeThumb(hit);
-        if (th) { v.thumb = th; dirty = true; }
-      }
-    }
+    const ok = await linkSingleVideoFile(v, hit);
+    if (!ok) continue;
+    matched++;
+    dirty = true;
   }
   if (dirty) save();
   render();
@@ -1769,9 +1840,20 @@ async function batchMatchVideos(fileList, { silent = false } = {}) {
     if (matched > 0) toast(`${matched} video otomatis tersinkron dari HP`);
     return;
   }
-  if (!matched) toast('Tidak ada nama file video yang cocok');
-  else if (remaining > 0) toast(`${matched} video disinkronkan · ${remaining} belum ditemukan`);
-  else toast(`${matched} video berhasil disinkronkan & siap diputar`);
+  if (remaining === 0) {
+    closeFolderModal();
+    toast(`${matched} video berhasil disinkronkan & siap diputar`);
+    return;
+  }
+  if (!matched) toast(`0 cocok dari ${files.length} video yang ditemukan`);
+  else toast(`${matched} video disinkronkan · ${remaining} belum cocok`);
+  if (openDiagOnUnmatched) {
+    diagFiles = files.slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'id'));
+    diagMeta = { matched, totalFound: files.length, partialAccess };
+    renderDiagStage();
+    showFolderStage('diag');
+    $('#folderScrim').hidden = false;
+  }
 }
 function importData(e) {
   const f = e.target.files[0]; if (!f) return;
@@ -2103,6 +2185,35 @@ document.addEventListener('click', async e => {
     case 'folderall': scannedFolders.forEach(g => { g.selected = true; }); renderFolderGroups(); break;
     case 'foldernone': scannedFolders.forEach(g => { g.selected = false; }); renderFolderGroups(); break;
     case 'foldersync': syncSelectedFolders(); break;
+    case 'diaglink': {
+      const v = get(id);
+      const sel = $('#diagSel_' + id);
+      if (!v || !sel || sel.value === '') { toast('Pilih file video dulu'); break; }
+      const hit = diagFiles[+sel.value];
+      if (!hit) { toast('File tidak ditemukan'); break; }
+      b.disabled = true;
+      b.textContent = '...';
+      const ok = await linkSingleVideoFile(v, hit);
+      if (ok) {
+        diagMeta.matched += 1;
+        save(); render();
+        const stEl = $('#linkMediaStat');
+        if (stEl) stEl.textContent = linkMediaStatusText();
+        const left = S.videos.filter(x => !hasMedia(x)).length;
+        if (!left) {
+          closeFolderModal();
+          toast('Semua video berhasil dihubungkan & siap diputar');
+        } else {
+          renderDiagStage();
+          toast(`"${v.judul}" terhubung · ${left} tersisa`);
+        }
+      } else {
+        b.disabled = false;
+        b.textContent = 'Hubungkan';
+        toast('Gagal menghubungkan file video');
+      }
+      break;
+    }
   }
 });
 

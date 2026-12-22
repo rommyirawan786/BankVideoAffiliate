@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=24">
+<link rel="stylesheet" href="style.css?v=25">
 </head>
 <body>
 <header class="topbar">
@@ -243,12 +243,22 @@
       <div class="folder-list" id="folderList"></div>
     </div>
 
+    <div class="folder-body" id="folderStageDiag" hidden>
+      <div class="diag-summary" id="diagSummary"></div>
+      <div class="diag-warn" id="diagPartialWarn" hidden>Izin video di HP masih terbatas (sebagian file). Ubah ke &ldquo;Izinkan semua&rdquo; di Pengaturan aplikasi agar seluruh video terbaca.</div>
+      <div class="diag-list" id="diagList"></div>
+    </div>
+
     <div class="folder-foot" id="folderFootPick">
       <button type="button" class="btn sec" data-act="closefolder" style="margin:0">Tutup</button>
     </div>
     <div class="folder-foot folder-foot-2" id="folderFootList" hidden>
       <button type="button" class="btn sec" data-act="folderreset" style="margin:0">Folder lain</button>
       <button type="button" class="btn pri" data-act="foldersync" id="folderSyncBtn" style="margin:0">Sinkronkan</button>
+    </div>
+    <div class="folder-foot folder-foot-2" id="folderFootDiag" hidden>
+      <button type="button" class="btn sec" data-act="folderreset" style="margin:0">Pilih folder</button>
+      <button type="button" class="btn pri" data-act="closefolder" style="margin:0">Selesai</button>
     </div>
   </div>
 </div>
@@ -258,6 +268,6 @@
 <input type="file" id="emptyImportGlobal" accept=".json,application/json" class="sr-file">
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=24"></script>
+<script src="app.js?v=25"></script>
 </body>
 </html>

@@ -811,8 +811,10 @@ public class FolderSyncPlugin extends Plugin {
                         }
                     }
 
+                    boolean isPartial = Build.VERSION.SDK_INT >= 34 && getPermissionState("video") != PermissionState.GRANTED;
                     JSObject res = new JSObject();
                     res.put("permissionDenied", false);
+                    res.put("partialAccess", isPartial);
                     res.put("totalVideos", filesArr.length());
                     res.put("files", filesArr);
                     call.resolve(res);
