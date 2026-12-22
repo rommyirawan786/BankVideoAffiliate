@@ -25,6 +25,15 @@ for (const p of perms) {
     m = m.replace('</manifest>', `    <uses-permission android:name="${p}" />\n</manifest>`);
   }
 }
+if (!m.includes('android.permission.READ_MEDIA_VIDEO')) {
+  m = m.replace('</manifest>', `    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />\n</manifest>`);
+}
+if (!m.includes('android.permission.READ_EXTERNAL_STORAGE')) {
+  m = m.replace('</manifest>', `    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n</manifest>`);
+}
+if (!m.includes('com.shopee.id')) {
+  m = m.replace('</manifest>', `    <queries>\n        <package android:name="com.shopee.id" />\n    </queries>\n</manifest>`);
+}
 fs.writeFileSync(manifestPath, m);
 
 // ---------- 2. Versi & nama file APK (kontenmanajemen.apk) di build.gradle ----------
@@ -277,21 +286,28 @@ const folderSyncPluginJava = `package ${appPkg};
 
 import android.app.Activity;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.util.Base64;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -308,7 +324,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-@CapacitorPlugin(name = "FolderSync")
+@CapacitorPlugin(
+    name = "FolderSync",
+    permissions = {
+        @Permission(alias = "video", strings = { "android.permission.READ_MEDIA_VIDEO" }),
+        @Permission(alias = "storage", strings = { "android.permission.READ_EXTERNAL_STORAGE" })
+    }
+)
 public class FolderSyncPlugin extends Plugin {
     private static final Pattern VIDEO_EXT = Pattern.compile("\\\\.(mp4|mov|m4v|mkv|webm|avi|3gp)$", Pattern.CASE_INSENSITIVE);
     private static final int MAX_DEPTH = 12;
@@ -640,6 +662,164 @@ public class FolderSyncPlugin extends Plugin {
                     call.resolve(new JSObject().put("dataUrl", ""));
                 } finally {
                     try { mmr.release(); } catch (Exception ignored) {}
+                }
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void openShopee(PluginCall call) {
+        try {
+            Intent launch = getContext().getPackageManager().getLaunchIntentForPackage("com.shopee.id");
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(launch);
+                JSObject res = new JSObject();
+                res.put("opened", true);
+                res.put("source", "app");
+                call.resolve(res);
+                return;
+            }
+            Intent web = new Intent(Intent.ACTION_VIEW, Uri.parse("https://shopee.co.id/"));
+            web.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(web);
+            JSObject res = new JSObject();
+            res.put("opened", true);
+            res.put("source", "web");
+            call.resolve(res);
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("opened", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
+    }
+
+    private boolean hasAnyVideoPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (getPermissionState("video") == PermissionState.GRANTED) return true;
+            if (Build.VERSION.SDK_INT >= 34) {
+                return getContext().checkSelfPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED") == PackageManager.PERMISSION_GRANTED;
+            }
+            return false;
+        }
+        return getPermissionState("storage") == PermissionState.GRANTED;
+    }
+
+    @PluginMethod
+    public void checkMediaPermission(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("granted", hasAnyVideoPermission());
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void scanDeviceVideos(PluginCall call) {
+        if (hasAnyVideoPermission()) {
+            doScanMediaStore(call);
+            return;
+        }
+        String alias = Build.VERSION.SDK_INT >= 33 ? "video" : "storage";
+        requestPermissionForAlias(alias, call, "onMediaPermResult");
+    }
+
+    @PermissionCallback
+    private void onMediaPermResult(PluginCall call) {
+        if (call == null) return;
+        if (!hasAnyVideoPermission()) {
+            JSObject res = new JSObject();
+            res.put("permissionDenied", true);
+            res.put("files", new JSArray());
+            call.resolve(res);
+            return;
+        }
+        doScanMediaStore(call);
+    }
+
+    private void doScanMediaStore(final PluginCall call) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                Cursor c = null;
+                try {
+                    Uri collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+                    boolean hasRelPath = Build.VERSION.SDK_INT >= 29;
+                    String[] proj = hasRelPath
+                        ? new String[]{
+                            MediaStore.Video.Media._ID,
+                            MediaStore.Video.Media.DISPLAY_NAME,
+                            MediaStore.Video.Media.MIME_TYPE,
+                            MediaStore.Video.Media.SIZE,
+                            MediaStore.Video.Media.RELATIVE_PATH
+                        }
+                        : new String[]{
+                            MediaStore.Video.Media._ID,
+                            MediaStore.Video.Media.DISPLAY_NAME,
+                            MediaStore.Video.Media.MIME_TYPE,
+                            MediaStore.Video.Media.SIZE,
+                            MediaStore.Video.Media.DATA
+                        };
+
+                    c = getContext().getContentResolver().query(
+                        collection,
+                        proj,
+                        null,
+                        null,
+                        MediaStore.Video.Media.DATE_MODIFIED + " DESC"
+                    );
+
+                    JSArray filesArr = new JSArray();
+                    if (c != null) {
+                        int idIdx = c.getColumnIndex(MediaStore.Video.Media._ID);
+                        int nameIdx = c.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME);
+                        int mimeIdx = c.getColumnIndex(MediaStore.Video.Media.MIME_TYPE);
+                        int sizeIdx = c.getColumnIndex(MediaStore.Video.Media.SIZE);
+                        int pathIdx = hasRelPath
+                            ? c.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                            : c.getColumnIndex(MediaStore.Video.Media.DATA);
+
+                        while (c.moveToNext()) {
+                            if (idIdx < 0) continue;
+                            long rowId = c.getLong(idIdx);
+                            String name = nameIdx >= 0 ? c.getString(nameIdx) : "";
+                            String mime = mimeIdx >= 0 ? c.getString(mimeIdx) : "video/mp4";
+                            long size = sizeIdx >= 0 ? c.getLong(sizeIdx) : 0L;
+                            if (name == null || name.trim().isEmpty()) continue;
+                            if (!isVideoFile(mime, name)) continue;
+
+                            String folder = "HP";
+                            if (pathIdx >= 0) {
+                                String p = c.getString(pathIdx);
+                                if (p != null && !p.trim().isEmpty()) {
+                                    String clean = p.replaceAll("/+$", "");
+                                    if (!hasRelPath) {
+                                        int slash = clean.lastIndexOf('/');
+                                        if (slash > 0) clean = clean.substring(0, slash);
+                                    }
+                                    if (!clean.isEmpty()) folder = clean;
+                                }
+                            }
+
+                            Uri fileUri = ContentUris.withAppendedId(collection, rowId);
+                            JSObject fObj = new JSObject();
+                            fObj.put("name", name);
+                            fObj.put("uri", fileUri.toString());
+                            fObj.put("mimeType", mime != null && !mime.isEmpty() ? mime : "video/mp4");
+                            fObj.put("size", size);
+                            fObj.put("folder", folder);
+                            filesArr.put(fObj);
+                        }
+                    }
+
+                    JSObject res = new JSObject();
+                    res.put("permissionDenied", false);
+                    res.put("totalVideos", filesArr.length());
+                    res.put("files", filesArr);
+                    call.resolve(res);
+                } catch (Exception e) {
+                    call.reject("Gagal memindai video di HP: " + e.getMessage());
+                } finally {
+                    if (c != null) c.close();
                 }
             }
         }).start();

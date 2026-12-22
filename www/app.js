@@ -44,6 +44,7 @@ const native = !!(Cap.isNativePlatform && Cap.isNativePlatform());
 const P = native ? (Cap.Plugins || {}) : {};
 const LN = P.LocalNotifications, AppP = P.App, FS = P.Filesystem, Share = P.Share, FolderSync = P.FolderSync;
 const hasNativeFolderSync = () => !!(native && FolderSync && typeof FolderSync.pickFolder === 'function');
+const hasNativeAutoScan = () => !!(native && FolderSync && typeof FolderSync.scanDeviceVideos === 'function');
 
 const SAMPLE_CATS = new Set(['Fashion Anak', 'Tas Wanita', 'Tas Anak']);
 const def = () => ({
@@ -1478,12 +1479,15 @@ function setFolderScanMsg(text, isErr = false) {
   el.hidden = false;
 }
 function syncFolderPickerMode() {
+  const btnAuto = $('#btnAutoScanHp');
   const btnApi = $('#btnPickFolderApi');
   const lblDir = $('#lblPickFolderInput');
   const lblMulti = $('#lblPickMultiVid');
   const desc = $('#folderHeroDesc');
   if (!btnApi || !lblDir || !lblMulti) return;
+  const useAuto = hasNativeAutoScan();
   const useApi = canUseShowDirPicker();
+  if (btnAuto) btnAuto.hidden = !useAuto;
   btnApi.hidden = !useApi;
   lblDir.hidden = useApi;
   lblMulti.className = 'btn sec';
@@ -1494,9 +1498,17 @@ function syncFolderPickerMode() {
   if (body && lblDir.compareDocumentPosition(lblMulti) & Node.DOCUMENT_POSITION_PRECEDING) {
     body.insertBefore(lblDir, lblMulti);
   }
-  if (hasNativeFolderSync()) {
-    if (desc) desc.textContent = 'Pilih 1 folder penuh langsung dari File Manager Android. Aplikasi otomatis memindai folder / subfolder yang berisi video.';
+  if (useAuto) {
+    btnApi.className = 'btn sec';
+    btnApi.style.marginTop = '8px';
+    if (desc) desc.textContent = 'Aplikasi bisa mencari semua video di HP Anda secara otomatis tanpa pilih folder. Atau pilih 1 folder langsung di File Manager.';
+  } else if (hasNativeFolderSync()) {
+    btnApi.className = 'btn pri';
+    btnApi.style.marginTop = '16px';
+    if (desc) desc.textContent = 'Pilih 1 folder penuh langsung dari File Manager Android. Aplikasi otomatis memindai dan langsung menyinkronkan video yang cocok.';
   } else if (native) {
+    btnApi.className = 'btn pri';
+    btnApi.style.marginTop = '16px';
     lblMulti.className = 'btn pri';
     lblMulti.style.marginTop = '16px';
     lblDir.className = 'btn sec';
@@ -1506,7 +1518,88 @@ function syncFolderPickerMode() {
     }
     if (desc) desc.textContent = 'Di aplikasi Android, pilih beberapa video sekaligus dari folder Anda agar langsung dicocokkan otomatis. Anda juga bisa mencoba pemilih folder di bawahnya.';
   } else {
-    if (desc) desc.textContent = 'Pilih folder utama yang berisi video Anda. Aplikasi otomatis memindai folder / subfolder yang ada videonya untuk disinkronkan.';
+    btnApi.className = 'btn pri';
+    btnApi.style.marginTop = '16px';
+    if (desc) desc.textContent = 'Pilih folder utama yang berisi video Anda. Jika hanya 1 folder, langsung disinkronkan otomatis tanpa langkah tambahan.';
+  }
+}
+async function applyScannedEntries(entries) {
+  if (!entries.length) {
+    setFolderScanMsg('Tidak ditemukan file video di folder tersebut. Coba pilih folder lain.', true);
+    toast('Tidak ditemukan file video di folder tersebut');
+    return;
+  }
+  const groups = buildFolderGroups(entries);
+  if (!groups.length) {
+    setFolderScanMsg('Tidak ditemukan file video di folder tersebut. Coba pilih folder lain.', true);
+    toast('Tidak ditemukan file video di folder tersebut');
+    return;
+  }
+  setFolderScanMsg('');
+  if (groups.length === 1) {
+    scannedFolders = [];
+    closeFolderModal();
+    await batchMatchVideos(groups[0].files);
+    return;
+  }
+  scannedFolders = groups;
+  renderFolderGroups();
+  showFolderStage('list');
+}
+let autoScanBusy = false;
+async function autoSyncDeviceVideos({ silent = false } = {}) {
+  if (!hasNativeAutoScan() || autoScanBusy) return false;
+  const targets = S.videos.filter(v => !hasMedia(v));
+  if (!targets.length) {
+    if (!silent) toast('Semua video sudah tersinkron & siap diputar');
+    return false;
+  }
+  autoScanBusy = true;
+  try {
+    if (silent) {
+      if (typeof FolderSync.checkMediaPermission !== 'function') return false;
+      const perm = await FolderSync.checkMediaPermission();
+      if (!perm || !perm.granted) return false;
+    } else {
+      setFolderScanMsg('Memindai semua video di HP Anda...');
+    }
+    const res = await FolderSync.scanDeviceVideos();
+    if (res && res.permissionDenied) {
+      if (!silent) {
+        setFolderScanMsg('Izin akses video ditolak. Aktifkan izin video untuk pencarian otomatis, atau pilih folder manual di bawah.', true);
+        toast('Izin akses video diperlukan');
+      }
+      return false;
+    }
+    const rawFiles = (res && Array.isArray(res.files)) ? res.files : [];
+    const files = rawFiles.map(f => ({
+      name: f.name || 'video.mp4',
+      type: f.mimeType || 'video/mp4',
+      size: f.size || 0,
+      nativeUri: f.uri || ''
+    })).filter(f => f.nativeUri);
+    if (!files.length) {
+      if (!silent) {
+        setFolderScanMsg('Tidak ditemukan file video di HP Anda.', true);
+        toast('Tidak ditemukan file video di HP');
+      }
+      return false;
+    }
+    if (!silent) {
+      setFolderScanMsg('');
+      scannedFolders = [];
+      closeFolderModal();
+    }
+    await batchMatchVideos(files, { silent });
+    return true;
+  } catch (err) {
+    if (!silent) {
+      setFolderScanMsg('Gagal memindai video di HP. Coba pilih folder manual di bawah.', true);
+      toast('Gagal memindai video di HP');
+    }
+    return false;
+  } finally {
+    autoScanBusy = false;
   }
 }
 function showFolderStage(stage) {
@@ -1517,7 +1610,7 @@ function showFolderStage(stage) {
   $('#folderFootList').hidden = !isList;
   $('#folderSub').textContent = isList
     ? 'Centang folder yang ingin disinkronkan'
-    : 'Pilih folder mana yang berisi video Anda';
+    : 'Cari otomatis di HP atau pilih folder';
   if (!isList) syncFolderPickerMode();
 }
 function openFolderModal() {
@@ -1535,6 +1628,10 @@ function closeFolderModal() {
   if (s) s.hidden = true;
 }
 function syncFolder() {
+  if (hasNativeAutoScan()) {
+    autoSyncDeviceVideos({ silent: false });
+    return;
+  }
   openFolderModal();
 }
 async function pickFolderDirectory() {
@@ -1561,15 +1658,7 @@ async function pickFolderDirectory() {
           });
         }
       }
-      if (!entries.length) {
-        setFolderScanMsg('Tidak ditemukan file video di folder tersebut. Coba pilih folder lain.', true);
-        toast('Tidak ditemukan file video di folder tersebut');
-        return;
-      }
-      setFolderScanMsg('');
-      scannedFolders = buildFolderGroups(entries);
-      renderFolderGroups();
-      showFolderStage('list');
+      await applyScannedEntries(entries);
       return;
     } catch (err) {
       setFolderScanMsg('Gagal membuka folder di File Manager Android. Coba pilih folder lain atau gunakan "Pilih beberapa file video".', true);
@@ -1585,15 +1674,7 @@ async function pickFolderDirectory() {
     const dir = await window.showDirectoryPicker({ mode: 'read' });
     setFolderScanMsg('Memindai folder dan subfolder video...');
     const entries = await collectDirVideos(dir);
-    if (!entries.length) {
-      setFolderScanMsg('Tidak ditemukan file video di folder tersebut. Coba pilih folder lain.', true);
-      toast('Tidak ditemukan file video di folder tersebut');
-      return;
-    }
-    setFolderScanMsg('');
-    scannedFolders = buildFolderGroups(entries);
-    renderFolderGroups();
-    showFolderStage('list');
+    await applyScannedEntries(entries);
   } catch (err) {
     if (err && err.name === 'AbortError') {
       setFolderScanMsg('');
@@ -1615,9 +1696,9 @@ async function syncSelectedFolders() {
   closeFolderModal();
   await batchMatchVideos(selectedFiles);
 }
-async function batchMatchVideos(fileList) {
+async function batchMatchVideos(fileList, { silent = false } = {}) {
   const files = Array.from(fileList || []).filter(isVideoFile);
-  if (!files.length) { toast('Tidak ditemukan file video di folder tersebut'); return; }
+  if (!files.length) { if (!silent) toast('Tidak ditemukan file video di folder tersebut'); return; }
   const byExact = new Map();
   const byStem = new Map();
   for (const f of files) {
@@ -1631,12 +1712,12 @@ async function batchMatchVideos(fileList) {
   }
   const targets = S.videos.filter(v => !hasMedia(v));
   if (!targets.length) {
-    toast('Semua video sudah tersinkron');
+    if (!silent) toast('Semua video sudah tersinkron');
     return;
   }
   let matched = 0;
   let dirty = false;
-  toast(`Menyinkronkan ${files.length} video dari folder...`);
+  if (!silent) toast(`Menyinkronkan ${files.length} video...`);
   for (const v of targets) {
     const candidates = [v.file, v.judul].filter(Boolean);
     let hit = null;
@@ -1684,7 +1765,11 @@ async function batchMatchVideos(fileList) {
   const stEl = $('#linkMediaStat');
   if (stEl) stEl.textContent = linkMediaStatusText();
   const remaining = S.videos.filter(v => !hasMedia(v)).length;
-  if (!matched) toast('Tidak ada nama file video yang cocok di folder ini');
+  if (silent) {
+    if (matched > 0) toast(`${matched} video otomatis tersinkron dari HP`);
+    return;
+  }
+  if (!matched) toast('Tidak ada nama file video yang cocok');
   else if (remaining > 0) toast(`${matched} video disinkronkan · ${remaining} belum ditemukan`);
   else toast(`${matched} video berhasil disinkronkan & siap diputar`);
 }
@@ -1699,14 +1784,24 @@ function importData(e) {
         title: 'Pulihkan cadangan?',
         message: `Semua data saat ini akan diganti dengan cadangan ini (${d.videos.length} video).`,
         confirmLabel: 'Pulihkan',
-        onConfirm: () => {
+        onConfirm: async () => {
           scannedFolders = [];
           S = normalizeState(d);
           S.videos.forEach(v => { delete v.localUri; delete v.localPath; delete v.localSize; });
           pruneExpiredUploaded(false);
           save(); render(); closeSheet();
           const unlinked = S.videos.filter(v => !hasMedia(v)).length;
-          if (unlinked > 0) {
+          if (unlinked > 0 && hasNativeAutoScan()) {
+            const autoDone = await autoSyncDeviceVideos({ silent: true });
+            const stillUnlinked = S.videos.filter(v => !hasMedia(v)).length;
+            if (autoDone && stillUnlinked === 0) return;
+            askConfirm({
+              title: 'Cari & sinkronkan video otomatis?',
+              message: `Cadangan dipulihkan. Ada ${stillUnlinked} video yang belum terhubung. Aplikasi dapat mencari langsung di penyimpanan HP Anda tanpa pilih folder.`,
+              confirmLabel: 'Cari otomatis',
+              onConfirm: () => { autoSyncDeviceVideos({ silent: false }); }
+            });
+          } else if (unlinked > 0) {
             askConfirm({
               title: 'Sinkronkan folder video?',
               message: `Cadangan dipulihkan. Ada ${unlinked} video yang belum punya file lokal. Pilih 1 folder berisi video Anda agar semua otomatis terhubung & siap diputar.`,
@@ -1796,6 +1891,33 @@ document.addEventListener('click', async e => {
       }
       const v = get(playerCur);
       if (v) copy(v.link || '', 'Link produk', b);
+      break;
+    }
+    case 'copyopenshopee': {
+      e.stopPropagation();
+      const capTxt = playerCur === '__draft'
+        ? liveFormCaption()
+        : (get(playerCur) ? both(get(playerCur)) : '');
+      const hasCap = !!(capTxt && capTxt.trim());
+      if (hasCap) await copy(capTxt, 'Caption dan hashtag', b);
+      if (hasNativeFolderSync() && typeof FolderSync.openShopee === 'function') {
+        try {
+          const res = await FolderSync.openShopee();
+          if (res && res.opened) {
+            toast(hasCap
+              ? (res.source === 'app' ? 'Caption disalin · Membuka Shopee...' : 'Caption disalin · Membuka Shopee (web)')
+              : (res.source === 'app' ? 'Membuka Shopee...' : 'Membuka Shopee (web)'));
+          } else {
+            toast(hasCap ? 'Caption disalin · Aplikasi Shopee tidak ditemukan' : 'Aplikasi Shopee tidak ditemukan');
+          }
+        } catch (err) {
+          toast(hasCap ? 'Caption disalin · Gagal membuka Shopee' : 'Gagal membuka Shopee');
+        }
+      } else {
+        toast(hasCap
+          ? 'Caption disalin · Buka aplikasi Shopee otomatis aktif di APK Android'
+          : 'Caption kosong · Buka aplikasi Shopee otomatis aktif di APK Android');
+      }
       break;
     }
     case 'copyformcap': {
@@ -1973,6 +2095,7 @@ document.addEventListener('click', async e => {
     case 'testnotif': testNotif(); break;
     case 'export': exportData(); break;
     case 'batchlink': openFolderModal(); break;
+    case 'autoscanhp': autoSyncDeviceVideos({ silent: false }); break;
     case 'closefolder': closeFolderModal(); break;
     case 'pickfolderdir': pickFolderDirectory(); break;
     case 'pickmultivid': { const inp = $('#batchMultiGlobal'); if (inp) inp.click(); break; }
@@ -2041,20 +2164,11 @@ $('#folderList').addEventListener('change', e => {
     updateFolderSyncBtn();
   }
 });
-$('#batchFolderGlobal').addEventListener('change', e => {
+$('#batchFolderGlobal').addEventListener('change', async e => {
   const files = Array.from(e.target.files || []);
   e.target.value = '';
   if (!files.length) return;
-  const groups = buildFolderGroups(files.map(f => ({ file: f })));
-  if (!groups.length) {
-    setFolderScanMsg('Tidak ditemukan file video di folder tersebut. Coba pilih folder lain atau gunakan "Pilih beberapa file video".', true);
-    toast('Tidak ditemukan file video di folder tersebut');
-    return;
-  }
-  setFolderScanMsg('');
-  scannedFolders = groups;
-  renderFolderGroups();
-  showFolderStage('list');
+  await applyScannedEntries(files.map(f => ({ file: f })));
 });
 $('#batchMultiGlobal').addEventListener('change', async e => {
   const files = Array.from(e.target.files || []);
@@ -2087,13 +2201,13 @@ if (AppP) {
     else if (sheetOpen) closeSheet();
     else AppP.exitApp();
   });
-  AppP.addListener('appStateChange', s => { if (s.isActive) { pruneExpiredUploaded(true); render(); syncNotifs(); } });
+  AppP.addListener('appStateChange', s => { if (s.isActive) { pruneExpiredUploaded(true); render(); syncNotifs(); autoSyncDeviceVideos({ silent: true }); } });
 }
 setInterval(() => { if (!document.hidden) { pruneExpiredUploaded(true); render(); } }, 60000);
 const verEl = $('#appVer');
 if (verEl) verEl.textContent = `v${VER}`;
 pruneExpiredUploaded(true);
 render();
-hydrateMediaIds();
+hydrateMediaIds().then(() => autoSyncDeviceVideos({ silent: true }));
 initNotif();
 })();

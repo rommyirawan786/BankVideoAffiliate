@@ -1580,7 +1580,17 @@ select.in{
   .row-actions .qbtn{height:38px;min-width:38px;padding:0 12px}
   .form-grid-2{grid-template-columns:1fr 1fr}
   .player-actions{grid-template-columns:1fr 1fr}
+  .player-actions #playerOpenShopee,
   .player-actions #playerCopyName{grid-column:1 / -1}
+}
+.btn.shopee{
+  background:rgba(238,77,45,.14);
+  border:1px solid rgba(238,77,45,.42);
+  color:#ff8469;
+}
+.btn.shopee:hover{
+  background:rgba(238,77,45,.22);
+  color:#ff9b85;
 }
 
 @media (min-width:768px){

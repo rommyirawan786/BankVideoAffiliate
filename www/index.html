@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=22">
+<link rel="stylesheet" href="style.css?v=24">
 </head>
 <body>
 <header class="topbar">
@@ -183,6 +183,10 @@
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>
         <span>Bagi ke aplikasi lain</span>
       </button>
+      <button class="btn shopee" data-act="copyopenshopee" id="playerOpenShopee" style="margin:0">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h12l-1 12H7L6 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>
+        <span>Salin &amp; Buka Shopee</span>
+      </button>
       <button class="btn sec" data-act="copyfname" id="playerCopyName" style="margin:0" hidden>
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
         <span>Salin nama file</span>
@@ -209,6 +213,10 @@
       </div>
       <b class="folder-hero-title">Pilih folder yang ada videonya</b>
       <p class="folder-hero-desc" id="folderHeroDesc">Pilih folder utama yang berisi video Anda. Aplikasi otomatis memindai folder / subfolder yang ada videonya untuk disinkronkan.</p>
+      <button type="button" class="btn pri" id="btnAutoScanHp" data-act="autoscanhp" style="margin-top:16px" hidden>
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span>Cari otomatis di HP</span>
+      </button>
       <button type="button" class="btn pri" id="btnPickFolderApi" data-act="pickfolderdir" style="margin-top:16px">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
         <span>Buka pemilih folder</span>
@@ -250,6 +258,6 @@
 <input type="file" id="emptyImportGlobal" accept=".json,application/json" class="sr-file">
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=22"></script>
+<script src="app.js?v=24"></script>
 </body>
 </html>
