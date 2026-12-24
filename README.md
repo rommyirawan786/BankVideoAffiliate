@@ -5,7 +5,6 @@ Aplikasi manajemen video Shopee affiliate.
 ## Download
 
 - **Android (utama) — versi terbaru:** [Download kontenmanajemen.apk](https://github.com/rommyirawan786/BankVideoAffiliate/releases/latest/download/kontenmanajemen.apk) (selalu mengarah ke release terbaru; tiap push ke `main` otomatis membuat release APK baru)
-- **Android — versi tetap v1.2.1:** [Download kontenmanajemen.apk v1.2.1]([https://github.com/rommyirawan786/BankVideoAffiliate/releases/download/v1.2.1/kontenmanajemen.apk]
 - **Windows — v1.2.1:** [Download BankVideoAffiliate.exe](https://github.com/rommyirawan786/BankVideoAffiliate/releases/download/v1.2.1/BankVideoAffiliate.exe) — klik dua kali EXE, browser terbuka ke http://localhost:3000, jendela hitam dibiarkan terbuka selama aplikasi dipakai.
 - Semua versi: [halaman release terbaru](https://github.com/rommyirawan786/BankVideoAffiliate/releases/latest)
 
