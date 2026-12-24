@@ -1,6 +1,7 @@
 (() => {
 'use strict';
 const VER = '1.1.0';
+  
 const KEY = 'vam.v1';
 const VIEW_KEY = 'vam.view';
 const THEME_KEY = 'vam.theme';
@@ -3195,3 +3196,4 @@ render();
 hydrateMediaIds().then(() => autoSyncDeviceVideos({ silent: true }));
 initNotif();
 })();
+// Uji release APK otomatis tiap push ke main (2026-12-24).
