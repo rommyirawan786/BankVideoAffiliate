@@ -3,6 +3,7 @@
 const VER = '1.1.0';
 const KEY = 'vam.v1';
 const VIEW_KEY = 'vam.view';
+const THEME_KEY = 'vam.theme';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const safeUrl = s => {
@@ -36,8 +37,36 @@ const I = {
   cal: svg('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>'),
   upload: svg('<path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
   download: svg('<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
+  sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'),
+  moon: svg('<path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>'),
   film: svg('<rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3.5v11L16 14z" fill="currentColor" stroke="none"/>', 'width="30" height="30"')
 };
+function getTheme() {
+  try { return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'; }
+  catch (e) { return 'dark'; }
+}
+function applyTheme(mode, persist = true) {
+  const t = mode === 'light' ? 'light' : 'dark';
+  if (t === 'light') document.documentElement.setAttribute('data-theme', 'light');
+  else document.documentElement.removeAttribute('data-theme');
+  if (persist) {
+    try { localStorage.setItem(THEME_KEY, t); } catch (e) {}
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', t === 'light' ? '#f6f4ef' : '#111110');
+  const btn = $('#themeBtn');
+  if (btn) {
+    const nextLbl = t === 'light' ? 'Ganti ke tampilan gelap' : 'Ganti ke tampilan terang';
+    btn.innerHTML = t === 'light' ? I.moon : I.sun;
+    btn.setAttribute('aria-label', nextLbl);
+    btn.setAttribute('title', nextLbl);
+  }
+  document.querySelectorAll('[data-act="settheme"]').forEach(el => {
+    const on = el.dataset.v === t;
+    el.classList.toggle('on', on);
+    el.setAttribute('aria-pressed', String(on));
+  });
+}
 
 // ---------- data ----------
 const Cap = window.Capacitor || {};
@@ -1422,6 +1451,14 @@ function openSettings() {
     </div>
     <div class="sh-body">
       <div class="form-sec">
+        <div class="form-sec-title">Tampilan</div>
+        <div class="theme-seg" role="group" aria-label="Pilih mode tampilan">
+          <button type="button" class="theme-opt ${getTheme() === 'dark' ? 'on' : ''}" data-act="settheme" data-v="dark" aria-pressed="${getTheme() === 'dark'}">${I.moon}<span>Gelap</span></button>
+          <button type="button" class="theme-opt ${getTheme() === 'light' ? 'on' : ''}" data-act="settheme" data-v="light" aria-pressed="${getTheme() === 'light'}">${I.sun}<span>Terang</span></button>
+        </div>
+      </div>
+
+      <div class="form-sec">
         <div class="form-sec-title">Pengingat upload</div>
         <label class="l" for="sRemind">Pengingat bawaan sebelum tayang</label>
         <select class="in" id="sRemind">${[0.5, 1, 2, 3, 6, 12, 24].map(h => `<option value="${h}" ${S.set.remind === h ? 'selected' : ''}>${rl(h)} sebelum</option>`).join('')}</select>
@@ -2702,6 +2739,16 @@ document.addEventListener('click', async e => {
       e.preventDefault();
       V.cat = 'all'; V.st = 'all'; V.q = ''; $('#q').value = ''; render();
       break;
+    case 'toggletheme': {
+      const next = getTheme() === 'light' ? 'dark' : 'light';
+      applyTheme(next);
+      toast(next === 'light' ? 'Tampilan terang aktif' : 'Tampilan gelap aktif');
+      break;
+    }
+    case 'settheme': {
+      applyTheme(b.dataset.v);
+      break;
+    }
     case 'settings': openSettings(); break;
     case 'savesettings': saveSettings(); break;
     case 'saveform': saveForm(); break;
@@ -3030,6 +3077,7 @@ if (AppP) {
 setInterval(() => { if (!document.hidden) { pruneExpiredUploaded(true); render(); } }, 60000);
 const verEl = $('#appVer');
 if (verEl) verEl.textContent = `v${VER}`;
+applyTheme(getTheme(), false);
 pruneExpiredUploaded(true);
 render();
 hydrateMediaIds().then(() => autoSyncDeviceVideos({ silent: true }));
