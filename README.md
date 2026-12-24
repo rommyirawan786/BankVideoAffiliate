@@ -1,6 +1,6 @@
 # Konten Manajemen (Android)
 
-Aplikasi manajemen video Shopee affiliate. Versi 1.1.0.
+Aplikasi manajemen video Shopee affiliate.
 
 ## Download
 
