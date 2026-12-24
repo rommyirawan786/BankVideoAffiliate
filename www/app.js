@@ -428,7 +428,7 @@ function list() {
   });
 }
 function cardGrid(v) {
-  const t = ts(v), has = !isNaN(t), st = statusInfo(v);
+  const t = ts(v), has = !isNaN(t), st = statusInfo(v), isDone = v.status === 'sudah';
   const dateLbl = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
   const subLbl = has
     ? (v.status === 'sudah' ? 'Sudah diupload' : rel(t))
@@ -454,12 +454,13 @@ function cardGrid(v) {
       </div>
       <div class="card-actions">
         <button class="qbtn" data-act="copyall" data-id="${v.id}" aria-label="Salin caption dan hashtag">${I.copy}<span>Salin</span></button>
+        <button class="qbtn icon-only ${isDone ? 'done-on' : ''}" data-act="togglest" data-id="${v.id}" aria-label="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}" title="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}">${isDone ? I.check : I.checkCircle}</button>
       </div>
     </div>
   </article>`;
 }
 function cardList(v) {
-  const t = ts(v), has = !isNaN(t), st = statusInfo(v);
+  const t = ts(v), has = !isNaN(t), st = statusInfo(v), isDone = v.status === 'sudah';
   const when = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
   const subRel = has && v.status === 'siap' ? rel(t) : '';
   const hasVid = hasMedia(v);
@@ -482,6 +483,7 @@ function cardList(v) {
     <div class="row-actions">
       <button class="qbtn icon-only ${hasVid ? 'done-on' : ''}" data-act="play" data-id="${v.id}" aria-label="Lihat video ${esc(v.judul)}" title="Lihat video">${I.play}</button>
       <button class="qbtn" data-act="copyall" data-id="${v.id}" aria-label="Salin caption dan hashtag">${I.copy}<span class="row-copy-lbl">Salin</span></button>
+      <button class="qbtn icon-only ${isDone ? 'done-on' : ''}" data-act="togglest" data-id="${v.id}" aria-label="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}" title="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}">${isDone ? I.check : I.checkCircle}</button>
     </div>
   </article>`;
 }
@@ -715,22 +717,26 @@ function renderPlayerStatus(v) {
     bar.innerHTML = '';
     return;
   }
-  const st = statusInfo(v);
+  const st = statusInfo(v), isDone = v.status === 'sudah';
   const t = ts(v), has = !isNaN(t);
   const dateLbl = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
   const subLbl = has
-    ? (v.status === 'sudah' ? 'Sudah diupload' : rel(t))
+    ? (isDone ? 'Sudah diupload' : rel(t))
     : (v.produk || '');
-  const subCls = v.status === 'sudah' ? 'ok' : (late(v) ? 'late' : '');
+  const subCls = isDone ? 'ok' : (late(v) ? 'late' : '');
   const schedHtml = subLbl
     ? `${esc(dateLbl)} · <span class="${subCls}">${esc(subLbl)}</span>`
     : esc(dateLbl);
+  const platCnt = platformCount(v);
   bar.innerHTML = `<div class="player-status-top">
       <div class="player-status-left">
         <span class="player-st-badge ${st.cls}">${st.icon}<span>${st.text}</span></span>
         <span class="player-st-sched">${schedHtml}</span>
       </div>
-      <span class="player-st-count">${platformCount(v)}/${PLATFORMS.length} platform</span>
+      <div class="player-status-right">
+        <span class="player-st-count" title="${platCnt} dari ${PLATFORMS.length} platform">${platCnt}/${PLATFORMS.length}</span>
+        <button type="button" class="player-done-btn ${isDone ? 'on' : ''}" data-act="togglest" data-id="${v.id}" aria-pressed="${isDone}" aria-label="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}" title="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}">${isDone ? I.check : I.checkCircle}<span>Sudah upload</span></button>
+      </div>
     </div>
     ${platformChipsHtml(v, 'player-plats')}`;
   bar.hidden = false;
@@ -1249,7 +1255,7 @@ function openForm(id) {
           <label class="l" for="fRemind">Pengingat</label>
           <select class="in" id="fRemind">${ro.map(([k, t]) => `<option value="${k}" ${k === rem ? 'selected' : ''}>${t}</option>`).join('')}</select>
         </div>
-        <div class="info-strip" style="margin-top:10px">Status awal video otomatis: <b>Siap tayang</b></div>`}
+        <div class="info-strip" id="fStatusHint" style="margin-top:10px">${PLATFORMS.some(pl => draft.platforms[pl.key]) ? 'Status otomatis: <b>Sudah diupload</b>' : 'Status awal video otomatis: <b>Siap tayang</b>'}</div>`}
         <p class="hint">Pengingat hanya aktif selama status video Siap tayang.</p>
         <div class="plat-head" style="margin-top:14px">
           <span>Sudah diupload di</span>
@@ -1435,8 +1441,10 @@ async function saveForm() {
     if (kat && !S.cats.includes(kat)) S.cats.push(kat);
   }
   const rem = $('#fRemind').value;
+  const plats = normPlatforms(draft.platforms);
+  const hasPlat = PLATFORMS.some(pl => plats[pl.key]);
   const stEl = $('#fStatus');
-  const statusVal = editing ? (stEl ? stEl.value : (get(editing)?.status || 'siap')) : 'siap';
+  const statusVal = editing ? (stEl ? stEl.value : (get(editing)?.status || 'siap')) : (hasPlat ? 'sudah' : 'siap');
   const o = {
     judul,
     produk: $('#fProduk').value.trim(),
@@ -1448,7 +1456,7 @@ async function saveForm() {
     jadwal: $('#fJadwal').value,
     remind: rem === '' ? null : +rem,
     status: statusVal,
-    platforms: normPlatforms(draft.platforms),
+    platforms: plats,
     thumb: draft.thumb,
     file: draft.file
   };
@@ -1459,7 +1467,7 @@ async function saveForm() {
     if (o.status === 'sudah' && was !== 'sudah') v.uploadedAt = Date.now();
   } else {
     targetId = S.nextId++;
-    S.videos.push(Object.assign({ id: targetId, created: Date.now() }, o));
+    S.videos.push(Object.assign({ id: targetId, created: Date.now(), uploadedAt: statusVal === 'sudah' ? Date.now() : null }, o));
   }
   const vidFile = draft.videoFile;
   if (vidFile) get(targetId).srcSize = vidFile.size || 0;
@@ -2899,6 +2907,17 @@ document.addEventListener('click', async e => {
       copy(w === 'cap' ? v.caption : w === 'tag' ? normTags(v.hashtag) : v.link, w === 'cap' ? 'Caption' : w === 'tag' ? 'Hashtag' : 'Link', b);
       break;
     }
+    case 'togglest': {
+      e.stopPropagation();
+      const v = get(id); if (!v) break;
+      v.status = v.status === 'sudah' ? 'siap' : 'sudah';
+      v.uploadedAt = v.status === 'sudah' ? Date.now() : null;
+      save(); render();
+      if (!$('#playerScrim').hidden && playerCur === v.id) renderPlayerStatus(v);
+      if (sheetOpen && cur === v.id && !b.closest('.card') && !b.closest('.row-card') && !b.closest('#playerScrim')) openDetail(v.id);
+      toast(v.status === 'sudah' ? 'Ditandai sudah diupload' : 'Dikembalikan ke siap tayang');
+      break;
+    }
     case 'setst': {
       const v = get(cur); if (!v || v.status === b.dataset.v) break;
       v.status = b.dataset.v; v.uploadedAt = v.status === 'sudah' ? Date.now() : null;
@@ -2914,10 +2933,16 @@ document.addEventListener('click', async e => {
       if (!pl) break;
       v.platforms = normPlatforms(v.platforms);
       v.platforms[pKey] = !v.platforms[pKey];
+      let autoMarked = false;
+      if (v.platforms[pKey] && v.status !== 'sudah') {
+        v.status = 'sudah';
+        v.uploadedAt = Date.now();
+        autoMarked = true;
+      }
       save(); render();
       if (!$('#playerScrim').hidden && playerCur === v.id) renderPlayerStatus(v);
       if (sheetOpen && cur === v.id && !b.closest('.card') && !b.closest('.row-card') && !b.closest('#playerScrim')) openDetail(v.id);
-      toast(v.platforms[pKey] ? `Sudah diupload di ${pl.label}` : `Batal tanda upload di ${pl.label}`);
+      toast(v.platforms[pKey] ? (autoMarked ? `Sudah diupload di ${pl.label} · Status: Sudah upload` : `Sudah diupload di ${pl.label}`) : `Batal tanda upload di ${pl.label}`);
       break;
     }
     case 'toggleformplat': {
@@ -2928,8 +2953,15 @@ document.addEventListener('click', async e => {
       draft.platforms[pKey] = !draft.platforms[pKey];
       const grid = $('#fPlatGrid');
       if (grid) grid.innerHTML = platformGridHtml(draft.platforms, 'toggleformplat');
+      const platCnt = PLATFORMS.filter(pl => draft.platforms[pl.key]).length;
       const cnt = $('#fPlatCount');
-      if (cnt) cnt.textContent = `${PLATFORMS.filter(pl => draft.platforms[pl.key]).length}/${PLATFORMS.length} platform`;
+      if (cnt) cnt.textContent = `${platCnt}/${PLATFORMS.length} platform`;
+      if (draft.platforms[pKey]) {
+        const stSel = $('#fStatus');
+        if (stSel) stSel.value = 'sudah';
+      }
+      const stHint = $('#fStatusHint');
+      if (stHint) stHint.innerHTML = platCnt > 0 ? 'Status otomatis: <b>Sudah diupload</b>' : 'Status awal video otomatis: <b>Siap tayang</b>';
       break;
     }
     case 'del': {
