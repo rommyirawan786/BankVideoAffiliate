@@ -405,7 +405,6 @@ function cardGrid(v) {
     : (v.produk || 'Atur jadwal tayang');
   const subCls = v.status === 'sudah' ? 'ok' : (late(v) ? 'late' : '');
   const kicker = v.kat || '';
-  const isDone = v.status === 'sudah';
   const hasVid = hasMedia(v);
   return `<article class="card" data-act="open" data-id="${v.id}">
     <div class="thumb" data-act="play" data-id="${v.id}" role="button" tabindex="0" aria-label="Putar video ${esc(v.judul)}" ${safeBgUrl(v.thumb)}>
@@ -425,7 +424,6 @@ function cardGrid(v) {
       </div>
       <div class="card-actions">
         <button class="qbtn" data-act="copyall" data-id="${v.id}" aria-label="Salin caption dan hashtag">${I.copy}<span>Salin</span></button>
-        <button class="qbtn icon-only ${isDone ? 'done-on' : ''}" data-act="togglest" data-id="${v.id}" aria-label="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}" title="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}">${isDone ? I.check : I.checkCircle}</button>
       </div>
     </div>
   </article>`;
@@ -434,7 +432,6 @@ function cardList(v) {
   const t = ts(v), has = !isNaN(t), st = statusInfo(v);
   const when = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
   const subRel = has && v.status === 'siap' ? rel(t) : '';
-  const isDone = v.status === 'sudah';
   const hasVid = hasMedia(v);
   const metaParts = [
     `<span class="row-st ${st.cls}">${st.text}</span>`,
@@ -455,7 +452,6 @@ function cardList(v) {
     <div class="row-actions">
       <button class="qbtn icon-only ${hasVid ? 'done-on' : ''}" data-act="play" data-id="${v.id}" aria-label="Lihat video ${esc(v.judul)}" title="Lihat video">${I.play}</button>
       <button class="qbtn" data-act="copyall" data-id="${v.id}" aria-label="Salin caption dan hashtag">${I.copy}<span class="row-copy-lbl">Salin</span></button>
-      <button class="qbtn icon-only ${isDone ? 'done-on' : ''}" data-act="togglest" data-id="${v.id}" aria-label="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}" title="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}">${isDone ? I.check : I.checkCircle}</button>
     </div>
   </article>`;
 }
@@ -2774,15 +2770,6 @@ document.addEventListener('click', async e => {
       const v = get(cur); if (!v) break;
       const w = b.dataset.w;
       copy(w === 'cap' ? v.caption : w === 'tag' ? normTags(v.hashtag) : v.link, w === 'cap' ? 'Caption' : w === 'tag' ? 'Hashtag' : 'Link', b);
-      break;
-    }
-    case 'togglest': {
-      e.stopPropagation();
-      const v = get(id); if (!v) break;
-      v.status = v.status === 'sudah' ? 'siap' : 'sudah';
-      v.uploadedAt = v.status === 'sudah' ? Date.now() : null;
-      save(); render();
-      toast(v.status === 'sudah' ? 'Ditandai sudah diupload' : 'Dikembalikan ke siap tayang');
       break;
     }
     case 'setst': {
