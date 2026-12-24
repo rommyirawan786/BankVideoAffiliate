@@ -679,6 +679,77 @@ function closeDtPicker() {
 function revokePlayerUrl() {
   if (playerUrl) { URL.revokeObjectURL(playerUrl); playerUrl = null; }
 }
+function playerNavList() {
+  const items = list();
+  if (playerCur != null && playerCur !== '__draft' && !items.some(x => x.id === playerCur)) {
+    const curV = get(playerCur);
+    if (curV) return [curV];
+  }
+  return items;
+}
+function updatePlayerNav() {
+  const prevBtn = $('#playerPrev');
+  const nextBtn = $('#playerNext');
+  const posEl = $('#playerPos');
+  if (!prevBtn || !nextBtn || !posEl) return;
+  if (playerCur == null || playerCur === '__draft') {
+    prevBtn.hidden = true;
+    nextBtn.hidden = true;
+    posEl.hidden = true;
+    return;
+  }
+  const items = playerNavList();
+  const idx = items.findIndex(x => x.id === playerCur);
+  const multi = items.length > 1 && idx >= 0;
+  prevBtn.hidden = !multi;
+  nextBtn.hidden = !multi;
+  posEl.hidden = idx < 0 || items.length < 1;
+  if (idx >= 0) posEl.textContent = `${idx + 1} / ${items.length}`;
+}
+function renderPlayerStatus(v) {
+  const bar = $('#playerStatusBar');
+  if (!bar) return;
+  if (!v) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  const st = statusInfo(v);
+  const t = ts(v), has = !isNaN(t);
+  const dateLbl = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
+  const subLbl = has
+    ? (v.status === 'sudah' ? 'Sudah diupload' : rel(t))
+    : (v.produk || '');
+  const subCls = v.status === 'sudah' ? 'ok' : (late(v) ? 'late' : '');
+  const schedHtml = subLbl
+    ? `${esc(dateLbl)} · <span class="${subCls}">${esc(subLbl)}</span>`
+    : esc(dateLbl);
+  bar.innerHTML = `<div class="player-status-top">
+      <div class="player-status-left">
+        <span class="player-st-badge ${st.cls}">${st.icon}<span>${st.text}</span></span>
+        <span class="player-st-sched">${schedHtml}</span>
+      </div>
+      <span class="player-st-count">${platformCount(v)}/${PLATFORMS.length} platform</span>
+    </div>
+    ${platformChipsHtml(v, 'player-plats')}`;
+  bar.hidden = false;
+}
+function stepPlayer(dir) {
+  if (playerCur == null || playerCur === '__draft') return;
+  const items = playerNavList();
+  if (items.length <= 1) return;
+  const idx = items.findIndex(x => x.id === playerCur);
+  const nextIdx = idx < 0 ? 0 : (idx + dir + items.length) % items.length;
+  const target = items[nextIdx];
+  if (!target || target.id === playerCur) return;
+  const stage = $('#playerStage');
+  if (stage) {
+    stage.classList.remove('slide-next', 'slide-prev');
+    void stage.offsetWidth;
+    stage.classList.add(dir > 0 ? 'slide-next' : 'slide-prev');
+  }
+  openPlayer(target.id);
+}
 async function openPlayer(id) {
   const v = get(id); if (!v) return;
   playerCur = id;
@@ -687,6 +758,8 @@ async function openPlayer(id) {
   $('#playerMeta').textContent = v.file || 'Belum ada file video terhubung';
   const copyBtn = $('#playerCopyName');
   copyBtn.hidden = !v.file;
+  renderPlayerStatus(v);
+  updatePlayerNav();
 
   const vid = $('#playerVideo');
   const empty = $('#playerEmpty');
@@ -759,6 +832,8 @@ function openPlayerWithFile(file, titleText) {
   $('#playerTitle').textContent = titleText || file.name || 'Pratinjau video';
   $('#playerMeta').textContent = [file.name, formatBytes(file.size)].filter(Boolean).join(' · ');
   $('#playerCopyName').hidden = !file.name;
+  renderPlayerStatus(null);
+  updatePlayerNav();
 
   const vid = $('#playerVideo');
   const empty = $('#playerEmpty');
@@ -783,7 +858,9 @@ function closePlayer() {
   vid.load();
   revokePlayerUrl();
   $('#playerScrim').hidden = true;
+  renderPlayerStatus(null);
   playerCur = null;
+  updatePlayerNav();
 }
 async function openInFileManager(id, copyCapFirst = false, triggerBtn = null) {
   const capTxt = copyCapFirst
@@ -2637,6 +2714,8 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'closeplayer': closePlayer(); break;
+    case 'playerprev': e.stopPropagation(); stepPlayer(-1); break;
+    case 'playernext': e.stopPropagation(); stepPlayer(1); break;
     case 'openfilemgr': {
       e.stopPropagation();
       const fromPlayer = playerCur != null && !!b.closest('#playerScrim');
@@ -2835,7 +2914,8 @@ document.addEventListener('click', async e => {
       v.platforms = normPlatforms(v.platforms);
       v.platforms[pKey] = !v.platforms[pKey];
       save(); render();
-      if (sheetOpen && cur === v.id && !b.closest('.card') && !b.closest('.row-card')) openDetail(v.id);
+      if (!$('#playerScrim').hidden && playerCur === v.id) renderPlayerStatus(v);
+      if (sheetOpen && cur === v.id && !b.closest('.card') && !b.closest('.row-card') && !b.closest('#playerScrim')) openDetail(v.id);
       toast(v.platforms[pKey] ? `Sudah diupload di ${pl.label}` : `Batal tanda upload di ${pl.label}`);
       break;
     }
@@ -3053,7 +3133,39 @@ $('#batchMultiGlobal').addEventListener('change', async e => {
 $('#emptyImportGlobal').addEventListener('change', importData);
 $('#dtHour').addEventListener('change', e => { dtState.hour = +e.target.value || 0; renderDtPicker(); });
 $('#dtMin').addEventListener('change', e => { dtState.min = +e.target.value || 0; renderDtPicker(); });
+(() => {
+  const stage = $('#playerStage');
+  if (!stage) return;
+  let sx = 0, sy = 0, tracking = false;
+  stage.addEventListener('touchstart', e => {
+    if (playerCur == null || playerCur === '__draft' || e.touches.length !== 1) { tracking = false; return; }
+    if (e.target.closest('.player-nav')) { tracking = false; return; }
+    const touch = e.touches[0];
+    const vid = $('#playerVideo');
+    if (vid && !vid.hidden && e.target === vid) {
+      const rect = vid.getBoundingClientRect();
+      if (touch.clientY > rect.bottom - 56) { tracking = false; return; }
+    }
+    sx = touch.clientX;
+    sy = touch.clientY;
+    tracking = true;
+  }, { passive: true });
+  stage.addEventListener('touchend', e => {
+    if (!tracking || e.changedTouches.length !== 1) return;
+    tracking = false;
+    const dx = e.changedTouches[0].clientX - sx;
+    const dy = e.changedTouches[0].clientY - sy;
+    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      stepPlayer(dx < 0 ? 1 : -1);
+    }
+  }, { passive: true });
+  stage.addEventListener('touchcancel', () => { tracking = false; }, { passive: true });
+})();
 document.addEventListener('keydown', e => {
+  if (!$('#playerScrim').hidden && playerCur != null && playerCur !== '__draft') {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); stepPlayer(-1); return; }
+    if (e.key === 'ArrowRight') { e.preventDefault(); stepPlayer(1); return; }
+  }
   if (e.key === 'Escape') {
     if (!$('#confirmScrim').hidden) closeConfirm();
     else if (!$('#folderScrim').hidden) closeFolderModal();
