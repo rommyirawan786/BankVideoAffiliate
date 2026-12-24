@@ -1831,6 +1831,122 @@ select.in{
 .row2.tight{margin-top:8px}
 .row2.tight .btn{margin-top:0}
 
+.plat-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin:0 0 8px;
+  font-size:13px;
+  font-weight:700;
+  color:var(--tx);
+}
+.plat-head small{
+  font-size:12px;
+  font-weight:500;
+  color:var(--mu);
+  font-variant-numeric:tabular-nums;
+}
+.plat-box{
+  margin:-4px 0 16px;
+}
+.plat-grid{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:8px;
+}
+.plat-btn{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  height:40px;
+  padding:0 11px;
+  border-radius:11px;
+  background:var(--s2);
+  border:1px solid var(--line);
+  color:var(--tx-2);
+  font-size:13px;
+  font-weight:600;
+  transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease),transform .1s;
+}
+.plat-btn:active{transform:scale(.98)}
+.plat-btn:hover{background:var(--s3)}
+.plat-btn .plat-check{
+  width:18px;
+  height:18px;
+  border-radius:6px;
+  border:1.5px solid var(--line);
+  background:var(--s1);
+  display:grid;
+  place-items:center;
+  flex:none;
+  color:transparent;
+  transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease);
+}
+.plat-btn .plat-check svg{width:12px;height:12px;stroke-width:3}
+.plat-btn.on{
+  background:var(--ok-soft);
+  border-color:rgba(78,203,139,.4);
+  color:var(--ok);
+}
+.plat-btn.on .plat-check{
+  background:var(--ok);
+  border-color:var(--ok);
+  color:#0f1712;
+}
+.plat-btn span.plat-name{
+  flex:1;
+  text-align:left;
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.plat-row{
+  display:flex;
+  align-items:center;
+  gap:3px;
+  margin-top:6px;
+}
+.plat-chip{
+  flex:1;
+  min-width:0;
+  height:21px;
+  padding:0 2px;
+  border-radius:6px;
+  background:var(--s2);
+  border:1px solid var(--line-soft);
+  color:var(--mu);
+  font-size:9.5px;
+  font-weight:700;
+  letter-spacing:.01em;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:1px;
+  transition:background .14s var(--ease),border-color .14s var(--ease),color .14s var(--ease);
+}
+.plat-chip:hover{background:var(--s3);color:var(--tx-2)}
+.plat-chip.on{
+  background:var(--ok-soft);
+  border-color:rgba(78,203,139,.38);
+  color:var(--ok);
+}
+.plat-chip.on svg{width:9px;height:9px;stroke-width:3;flex:none}
+.row-plats{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:4px;
+  margin-top:5px;
+}
+.row-plats .plat-chip{
+  flex:0 0 auto;
+  min-width:28px;
+  height:21px;
+  padding:0 5px;
+}
+
 @media (prefers-reduced-motion:reduce){
   *{transition:none!important;animation:none!important}
 }

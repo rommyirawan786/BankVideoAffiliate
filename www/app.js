@@ -57,6 +57,23 @@ const ANDROID_AUTO_FILE = 'cadangan-otomatis.json';
 const MAX_BACKUP_SNAPSHOTS = 5;
 
 const SAMPLE_CATS = new Set(['Fashion Anak', 'Tas Wanita', 'Tas Anak']);
+const PLATFORMS = [
+  { key: 'tiktok', label: 'TikTok', short: 'TT' },
+  { key: 'shopee', label: 'Shopee', short: 'SP' },
+  { key: 'instagram', label: 'Instagram', short: 'IG' },
+  { key: 'facebook', label: 'Facebook', short: 'FB' },
+  { key: 'threads', label: 'Threads', short: 'TH' }
+];
+const emptyPlatforms = () => ({ tiktok: false, shopee: false, instagram: false, facebook: false, threads: false });
+function normPlatforms(p) {
+  const out = emptyPlatforms();
+  if (p && typeof p === 'object') {
+    PLATFORMS.forEach(pl => { out[pl.key] = !!p[pl.key]; });
+  }
+  return out;
+}
+const platformCount = v => PLATFORMS.filter(pl => v && v.platforms && v.platforms[pl.key]).length;
+const uploadedPlatformNames = v => PLATFORMS.filter(pl => v && v.platforms && v.platforms[pl.key]).map(pl => pl.label);
 const def = () => ({
   videos: [],
   cats: [],
@@ -69,6 +86,9 @@ function normalizeState(d) {
   delete merged.set.store;
   if (!Array.isArray(merged.cats)) merged.cats = [];
   if (typeof merged.set.autoBackup !== 'boolean') merged.set.autoBackup = true;
+  if (Array.isArray(merged.videos)) {
+    merged.videos = merged.videos.map(v => Object.assign({}, v, { platforms: normPlatforms(v && v.platforms) }));
+  }
   return merged;
 }
 function load() {
@@ -345,12 +365,29 @@ function tabBtn(act, val, label, n, on, extraCls = '') {
 function catBtn(val, label, n, on) {
   return `<button class="cat-btn ${on ? 'on' : ''}" role="tab" aria-selected="${on}" data-act="cat" data-v="${esc(val)}">${esc(label)}<i>${n}</i></button>`;
 }
+function platformChipsHtml(v, cls = 'plat-row') {
+  const ps = normPlatforms(v && v.platforms);
+  return `<div class="${cls}" role="group" aria-label="Sudah diupload di">${PLATFORMS.map(pl => {
+    const on = ps[pl.key];
+    return `<button type="button" class="plat-chip ${on ? 'on' : ''}" data-act="toggleplat" data-id="${v.id}" data-p="${pl.key}" aria-pressed="${on}" title="${on ? `Sudah diupload di ${pl.label}` : `Tandai sudah diupload di ${pl.label}`}">${on ? I.check : ''}${pl.short}</button>`;
+  }).join('')}</div>`;
+}
+function platformGridHtml(ps, act, idAttr = '') {
+  const norm = normPlatforms(ps);
+  return `<div class="plat-grid" role="group" aria-label="Pilih platform upload">${PLATFORMS.map(pl => {
+    const on = norm[pl.key];
+    return `<button type="button" class="plat-btn ${on ? 'on' : ''}" data-act="${act}"${idAttr} data-p="${pl.key}" aria-pressed="${on}">
+      <span class="plat-check" aria-hidden="true">${on ? I.check : ''}</span>
+      <span class="plat-name">${pl.label}</span>
+    </button>`;
+  }).join('')}</div>`;
+}
 function list() {
   const q = V.q.trim().toLowerCase();
   const filtered = S.videos.filter(v =>
     (V.cat === 'all' || (V.cat === '_none' ? !v.kat : v.kat === V.cat)) &&
     (V.st === 'all' || (V.st === 'telat' ? late(v) : v.status === V.st)) &&
-    (!q || [v.judul, v.produk, v.caption, v.hashtag, v.kat].join(' ').toLowerCase().includes(q))
+    (!q || [v.judul, v.produk, v.caption, v.hashtag, v.kat, uploadedPlatformNames(v).join(' ')].join(' ').toLowerCase().includes(q))
   );
   return filtered.sort((a, b) => {
     if (V.sort === 'newest') return (b.created || b.id) - (a.created || a.id);
@@ -384,6 +421,7 @@ function cardGrid(v) {
       <div class="card-meta">
         <div class="meta-date">${esc(dateLbl)}</div>
         <div class="meta-sub ${subCls}">${esc(subLbl)}</div>
+        ${platformChipsHtml(v, 'plat-row')}
       </div>
       <div class="card-actions">
         <button class="qbtn" data-act="copyall" data-id="${v.id}" aria-label="Salin caption dan hashtag">${I.copy}<span>Salin</span></button>
@@ -412,6 +450,7 @@ function cardList(v) {
     <div class="row-main">
       <div class="row-title">${esc(v.judul)}</div>
       <div class="row-meta">${metaParts}</div>
+      ${platformChipsHtml(v, 'row-plats')}
     </div>
     <div class="row-actions">
       <button class="qbtn icon-only ${hasVid ? 'done-on' : ''}" data-act="play" data-id="${v.id}" aria-label="Lihat video ${esc(v.judul)}" title="Lihat video">${I.play}</button>
@@ -954,6 +993,14 @@ function openDetail(id) {
         <button class="sudah ${v.status === 'sudah' ? 'on' : ''}" data-act="setst" data-v="sudah">Sudah diupload</button>
       </div>
 
+      <div class="plat-box">
+        <div class="plat-head">
+          <span>Sudah diupload di</span>
+          <small>${platformCount(v)}/${PLATFORMS.length} platform</small>
+        </div>
+        ${platformGridHtml(v.platforms, 'toggleplat', ` data-id="${v.id}"`)}
+      </div>
+
       <div class="fh">
         <b>Caption</b>
         <button class="mini" data-act="copy" data-w="cap">${I.copy}<span>Salin</span></button>
@@ -989,7 +1036,12 @@ function openDetail(id) {
 function openForm(id) {
   const v = id ? get(id) : null;
   editing = v ? v.id : null;
-  draft = { thumb: v ? v.thumb || '' : '', file: v ? v.file || '' : '', videoFile: null };
+  draft = {
+    thumb: v ? v.thumb || '' : '',
+    file: v ? v.file || '' : '',
+    videoFile: null,
+    platforms: normPlatforms(v && v.platforms)
+  };
   const rem = v && v.remind != null ? String(v.remind) : '';
   const ro = [['', `Ikuti pengaturan (${rl(S.set.remind)} sebelum)`], ['0', 'Tanpa pengingat'], ['0.5', '30 menit sebelum'], ['1', '1 jam sebelum'], ['2', '2 jam sebelum'], ['3', '3 jam sebelum'], ['6', '6 jam sebelum'], ['12', '12 jam sebelum'], ['24', '1 hari sebelum']];
   openSheet(`
@@ -1096,6 +1148,11 @@ function openForm(id) {
         </div>
         <div class="info-strip" style="margin-top:10px">Status awal video otomatis: <b>Siap tayang</b></div>`}
         <p class="hint">Pengingat hanya aktif selama status video Siap tayang.</p>
+        <div class="plat-head" style="margin-top:14px">
+          <span>Sudah diupload di</span>
+          <small id="fPlatCount">${PLATFORMS.filter(pl => draft.platforms[pl.key]).length}/${PLATFORMS.length} platform</small>
+        </div>
+        <div id="fPlatGrid">${platformGridHtml(draft.platforms, 'toggleformplat')}</div>
         ${v ? `<button type="button" class="btn sec" data-act="dup" data-id="${v.id}" style="margin-top:10px">${I.cal}<span>Duplikat jadwal (+1 hari)</span></button>` : ''}
       </div>
     </div>
@@ -1288,6 +1345,7 @@ async function saveForm() {
     jadwal: $('#fJadwal').value,
     remind: rem === '' ? null : +rem,
     status: statusVal,
+    platforms: normPlatforms(draft.platforms),
     thumb: draft.thumb,
     file: draft.file
   };
@@ -1333,6 +1391,7 @@ async function duplicateSchedule(id) {
     jadwal: nextDayJadwal(v.jadwal),
     remind: v.remind == null ? null : v.remind,
     status: 'siap',
+    platforms: emptyPlatforms(),
     thumb: v.thumb || '',
     file: v.file || '',
     srcSize: v.srcSize || 0
@@ -2731,6 +2790,31 @@ document.addEventListener('click', async e => {
       v.status = b.dataset.v; v.uploadedAt = v.status === 'sudah' ? Date.now() : null;
       save(); render(); openDetail(cur);
       toast(v.status === 'sudah' ? 'Ditandai sudah diupload' : 'Dikembalikan ke siap tayang');
+      break;
+    }
+    case 'toggleplat': {
+      e.stopPropagation();
+      const v = get(id); if (!v) break;
+      const pKey = b.dataset.p;
+      const pl = PLATFORMS.find(x => x.key === pKey);
+      if (!pl) break;
+      v.platforms = normPlatforms(v.platforms);
+      v.platforms[pKey] = !v.platforms[pKey];
+      save(); render();
+      if (sheetOpen && cur === v.id && !b.closest('.card') && !b.closest('.row-card')) openDetail(v.id);
+      toast(v.platforms[pKey] ? `Sudah diupload di ${pl.label}` : `Batal tanda upload di ${pl.label}`);
+      break;
+    }
+    case 'toggleformplat': {
+      e.stopPropagation();
+      const pKey = b.dataset.p;
+      if (!PLATFORMS.some(x => x.key === pKey)) break;
+      draft.platforms = normPlatforms(draft.platforms);
+      draft.platforms[pKey] = !draft.platforms[pKey];
+      const grid = $('#fPlatGrid');
+      if (grid) grid.innerHTML = platformGridHtml(draft.platforms, 'toggleformplat');
+      const cnt = $('#fPlatCount');
+      if (cnt) cnt.textContent = `${PLATFORMS.filter(pl => draft.platforms[pl.key]).length}/${PLATFORMS.length} platform`;
       break;
     }
     case 'del': {
