@@ -1,6 +1,6 @@
 {
   "name": "bank-video-affiliate",
-  "version": "1.2.0",
+  "version": "1.2.2",
   "private": true,
   "description": "Manajemen video Shopee affiliate: caption, hashtag, jadwal upload, pengingat",
   "bin": "server.js",

@@ -707,6 +707,52 @@ public class FolderSyncPlugin extends Plugin {
         });
     }
 
+    private JSObject readSystemClipboard() {
+        JSObject res = new JSObject();
+        try {
+            ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) {
+                res.put("ok", false);
+                res.put("text", "");
+                return res;
+            }
+            if (!cm.hasPrimaryClip()) {
+                res.put("ok", true);
+                res.put("text", "");
+                return res;
+            }
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() <= 0) {
+                res.put("ok", true);
+                res.put("text", "");
+                return res;
+            }
+            CharSequence cs = clip.getItemAt(0).coerceToText(getContext());
+            res.put("ok", true);
+            res.put("text", cs == null ? "" : cs.toString());
+            return res;
+        } catch (Exception e) {
+            res.put("ok", false);
+            res.put("text", "");
+            return res;
+        }
+    }
+
+    @PluginMethod
+    public void readText(PluginCall call) {
+        final Activity act = getActivity();
+        if (act == null) {
+            call.resolve(readSystemClipboard());
+            return;
+        }
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                call.resolve(readSystemClipboard());
+            }
+        });
+    }
+
     @PluginMethod
     public void openShopee(PluginCall call) {
         final String copyTextVal = call.getString("text");

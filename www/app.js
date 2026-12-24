@@ -1,6 +1,6 @@
 (() => {
 'use strict';
-const VER = '1.1.0';
+const VER = '1.2.2';
   
 const KEY = 'vam.v1';
 const VIEW_KEY = 'vam.view';
@@ -78,6 +78,7 @@ const hasNativeFolderSync = () => !!(native && FolderSync && typeof FolderSync.p
 const hasNativeAutoScan = () => !!(native && FolderSync && typeof FolderSync.scanDeviceVideos === 'function');
 const hasNativeJsonSave = () => !!(native && FolderSync && typeof FolderSync.saveJsonFile === 'function');
 const hasNativeCopyText = () => !!(native && FolderSync && typeof FolderSync.copyText === 'function');
+const hasNativeReadText = () => !!(native && FolderSync && typeof FolderSync.readText === 'function');
 const BACKUP_META_KEY = 'vam.backup.meta';
 const BACKUP_DB = 'vam_json_backups';
 const BACKUP_STORE = 'snapshots';
@@ -993,6 +994,28 @@ function execCopyFallback(text, triggerBtn) {
   } catch (e) {}
   return ok;
 }
+function execPasteFallback() {
+  const host = (sheetOpen && $('#sheet')) || document.body;
+  const prevFocus = document.activeElement;
+  const t = document.createElement('textarea');
+  t.setAttribute('aria-hidden', 'true');
+  t.style.cssText = 'position:fixed;top:0;left:0;width:2px;height:2px;padding:0;border:0;outline:0;box-shadow:none;background:transparent;opacity:0.001;font-size:16px;pointer-events:none;z-index:-1;';
+  host.appendChild(t);
+  let text = null;
+  try {
+    if (typeof t.focus === 'function') t.focus({ preventScroll: true });
+    if (document.execCommand('paste') && t.value) {
+      text = t.value;
+    }
+  } catch (e) {}
+  t.remove();
+  try {
+    if (prevFocus && typeof prevFocus.focus === 'function' && prevFocus !== document.body) {
+      prevFocus.focus({ preventScroll: true });
+    }
+  } catch (e) {}
+  return text;
+}
 function markBtnCopied(triggerBtn) {
   if (!triggerBtn) return;
   const sp = triggerBtn.querySelector('span');
@@ -1181,10 +1204,10 @@ function openForm(id) {
         </label>
         <input class="in" id="fJudul" value="${esc(draft.file || (v ? v.judul : ''))}" placeholder="Otomatis dari nama file video">
 
-        <label class="l" for="fProduk">
-          <span>Nama produk <small>opsional</small></span>
+        <div class="l-row">
+          <label for="fProduk"><span>Nama produk <small>opsional</small></span></label>
           <button type="button" class="mini paste-btn" data-act="paste" data-t="fProduk">${I.paste}<span>Tempel</span></button>
-        </label>
+        </div>
         <input class="in" id="fProduk" value="${esc(v ? v.produk : '')}" placeholder="Nama produk">
 
         <label class="l" for="fCat">Kategori</label>
@@ -1198,25 +1221,25 @@ function openForm(id) {
 
       <div class="form-sec">
         <div class="form-sec-title">Caption & link</div>
-        <label class="l" for="fCap">
-          <span>Caption <small id="capCount">${(v && v.caption ? v.caption.length : 0)} karakter</small></span>
+        <div class="l-row">
+          <label for="fCap"><span>Caption <small id="capCount">${(v && v.caption ? v.caption.length : 0)} karakter</small></span></label>
           <button type="button" class="mini paste-btn" data-act="paste" data-t="fCap">${I.paste}<span>Tempel</span></button>
-        </label>
+        </div>
         <textarea class="in" id="fCap" placeholder="Tulis atau tempel caption (link & hashtag dipindah otomatis)">${esc(v ? v.caption : '')}</textarea>
 
-        <label class="l" for="fTag">
-          <span>Hashtag <small id="tagCount">${countTags(v ? v.hashtag : '')} tag · 1 baris per hashtag, # otomatis</small></span>
+        <div class="l-row">
+          <label for="fTag"><span>Hashtag <small id="tagCount">${countTags(v ? v.hashtag : '')} tag · 1 baris per hashtag, # otomatis</small></span></label>
           <button type="button" class="mini paste-btn" data-act="paste" data-t="fTag">${I.paste}<span>Tempel</span></button>
-        </label>
+        </div>
         <textarea class="in" id="fTag" style="min-height:84px" placeholder="fashionanak&#10;tasanak&#10;racunshopee">${esc(rawTagsForInput(v ? v.hashtag : ''))}</textarea>
         <div class="tag-preview" id="tagPreview" hidden></div>
 
         <button type="button" class="btn sec" data-act="copyformcap" style="margin-top:10px">${I.copy}<span>Salin caption dan hashtag</span></button>
 
-        <label class="l" for="fLink">
-          <span>Link produk <small>opsional</small></span>
+        <div class="l-row">
+          <label for="fLink"><span>Link produk <small>opsional</small></span></label>
           <button type="button" class="mini paste-btn" data-act="paste" data-t="fLink">${I.paste}<span>Tempel</span></button>
-        </label>
+        </div>
         <input class="in" id="fLink" type="url" inputmode="url" value="${esc(v ? v.link : '')}" placeholder="https://s.shopee.co.id/...">
         <button type="button" class="btn sec" data-act="copyformlink" style="margin-top:8px">${I.copy}<span>Salin link produk</span></button>
       </div>
@@ -2795,15 +2818,44 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'paste': {
+      e.preventDefault();
       e.stopPropagation();
       const targetId = b.dataset.t;
-      try {
-        if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('no-clipboard');
-        const txt = await navigator.clipboard.readText();
+      let got = false;
+      let txt = '';
+      if (hasNativeReadText()) {
+        try {
+          const r = await FolderSync.readText();
+          if (r && r.ok) {
+            txt = String(r.text ?? '');
+            got = true;
+          }
+        } catch (err) {}
+      }
+      if (!got) {
+        const syncTxt = execPasteFallback();
+        if (syncTxt !== null) {
+          txt = syncTxt;
+          got = true;
+        }
+      }
+      if (!got && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        try {
+          txt = await navigator.clipboard.readText();
+          got = true;
+        } catch (err) {}
+      }
+      if (got) {
         if (formPasteHandler) formPasteHandler(targetId, txt);
-      } catch (err) {
+      } else {
         const el = $('#' + targetId);
-        if (el) el.focus();
+        if (el) {
+          el.focus();
+          try {
+            const len = (el.value || '').length;
+            el.setSelectionRange(len, len);
+          } catch (err) {}
+        }
         toast('Tekan lama kolom lalu pilih Tempel');
       }
       break;
