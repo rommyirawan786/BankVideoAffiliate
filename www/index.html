@@ -14,7 +14,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script>(function(){try{var t=localStorage.getItem('vam.theme');if(t==='light'){document.documentElement.setAttribute('data-theme','light');var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content','#f6f4ef');}}catch(e){}})();</script>
-<link rel="stylesheet" href="style.css?v=45">
+<link rel="stylesheet" href="style.css?v=46">
 </head>
 <body>
 <div id="app">
@@ -54,7 +54,7 @@
 
   <main id="grid" class="grid" aria-live="polite"></main>
   <div id="empty" class="empty" hidden></div>
-  <footer class="app-ver" id="appVer">v1.2.2</footer>
+  <footer class="app-ver" id="appVer">v2.2.70</footer>
 </div>
 
 <nav class="topbar" aria-label="Menu utama">
@@ -277,37 +277,11 @@
   </div>
 </div>
 
-<div class="folder-scrim" id="jsonScanScrim" hidden>
-  <div class="folder-box" role="dialog" aria-modal="true" aria-labelledby="jsonScanTitle">
-    <div class="sh-head">
-      <div>
-        <h3 id="jsonScanTitle">Cadangan .json di HP</h3>
-        <p id="jsonScanSub">Pilih file cadangan kontenmanajemen untuk dipulihkan</p>
-      </div>
-      <button type="button" class="icon-btn" data-act="closejsonscan" aria-label="Tutup daftar cadangan JSON">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-      </button>
-    </div>
-    <div class="folder-body">
-      <div class="info-strip" id="jsonScanStat">Mencari file .json di penyimpanan HP...</div>
-      <div class="json-scan-list" id="jsonScanList"></div>
-      <label for="emptyImportGlobal" class="btn sec" style="margin-top:10px;cursor:pointer">
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5M12 3v12"/></svg>
-        <span>Pilih file .json manual</span>
-      </label>
-    </div>
-    <div class="folder-foot folder-foot-2">
-      <button type="button" class="btn sec" data-act="closejsonscan" style="margin:0">Lewati</button>
-      <button type="button" class="btn pri" data-act="scanjson" style="margin:0">Pindai ulang</button>
-    </div>
-  </div>
-</div>
-
 <input type="file" id="batchFolderGlobal" webkitdirectory directory multiple class="sr-file">
 <input type="file" id="batchMultiGlobal" accept="video/*" multiple class="sr-file">
 <input type="file" id="emptyImportGlobal" accept=".json,application/json" class="sr-file">
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=42"></script>
+<script src="app.js?v=45"></script>
 </body>
 </html>

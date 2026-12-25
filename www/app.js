@@ -1,6 +1,6 @@
 (() => {
 'use strict';
-const VER = '1.2.2';
+const VER = '2.2.70';
   
 const KEY = 'vam.v1';
 const VIEW_KEY = 'vam.view';
@@ -40,7 +40,6 @@ const I = {
   download: svg('<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'),
   moon: svg('<path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>'),
-  search: svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
   film: svg('<rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3.5v11L16 14z" fill="currentColor" stroke="none"/>', 'width="30" height="30"')
 };
 function getTheme() {
@@ -78,10 +77,8 @@ const LN = P.LocalNotifications, AppP = P.App, FS = P.Filesystem, Share = P.Shar
 const hasNativeFolderSync = () => !!(native && FolderSync && typeof FolderSync.pickFolder === 'function');
 const hasNativeAutoScan = () => !!(native && FolderSync && typeof FolderSync.scanDeviceVideos === 'function');
 const hasNativeJsonSave = () => !!(native && FolderSync && typeof FolderSync.saveJsonFile === 'function');
-const hasNativeJsonScan = () => !!(native && FolderSync && typeof FolderSync.scanJsonBackups === 'function' && typeof FolderSync.readJsonFile === 'function');
 const hasNativeCopyText = () => !!(native && FolderSync && typeof FolderSync.copyText === 'function');
 const hasNativeReadText = () => !!(native && FolderSync && typeof FolderSync.readText === 'function');
-const JSON_SCAN_SEEN_KEY = 'vam.jsonscan.seen';
 const BACKUP_META_KEY = 'vam.backup.meta';
 const BACKUP_DB = 'vam_json_backups';
 const BACKUP_STORE = 'snapshots';
@@ -425,29 +422,49 @@ function list() {
   );
   return filtered.sort((a, b) => {
     if (V.sort === 'newest') return (b.created || b.id) - (a.created || a.id);
-    if (V.sort === 'title') return String(a.judul || '').localeCompare(String(b.judul || ''), 'id');
+    if (V.sort === 'title') return displayTitle(a).localeCompare(displayTitle(b), 'id');
     if (a.status !== b.status) return a.status === 'siap' ? -1 : 1;
     const ta = isNaN(ts(a)) ? 8.64e15 : ts(a), tb = isNaN(ts(b)) ? 8.64e15 : ts(b);
     return a.status === 'siap' ? ta - tb : tb - ta;
   });
 }
+const VIDEO_EXT_RE = /\.(mp4|mov|mkv|webm|avi|m4v|3gp|mpeg|mpg)$/i;
+function stripVideoExt(s) {
+  return String(s || '').replace(VIDEO_EXT_RE, '').trim();
+}
+function looksLikeFileName(judul, file) {
+  const j = String(judul || '').trim();
+  if (!j) return true;
+  if (file && j.toLowerCase() === String(file).trim().toLowerCase()) return true;
+  return VIDEO_EXT_RE.test(j);
+}
+function displayTitle(v) {
+  if (!v) return 'Tanpa judul';
+  const j = String(v.judul || '').trim();
+  const p = String(v.produk || '').trim();
+  const f = String(v.file || '').trim();
+  if (j && !looksLikeFileName(j, f)) return j;
+  if (p) return p;
+  return stripVideoExt(j || f) || 'Tanpa judul';
+}
 function cardGrid(v) {
   const t = ts(v), has = !isNaN(t), st = statusInfo(v), isDone = v.status === 'sudah';
+  const title = displayTitle(v);
   const dateLbl = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
   const subLbl = has
     ? (v.status === 'sudah' ? 'Sudah diupload' : rel(t))
-    : (v.produk || 'Atur jadwal tayang');
+    : ((v.produk && v.produk !== title) ? v.produk : 'Atur jadwal tayang');
   const subCls = v.status === 'sudah' ? 'ok' : (late(v) ? 'late' : '');
   const kicker = v.kat || '';
   const hasVid = hasMedia(v);
   return `<article class="card" data-act="open" data-id="${v.id}">
-    <div class="thumb" data-act="play" data-id="${v.id}" role="button" tabindex="0" aria-label="Putar video ${esc(v.judul)}" ${safeBgUrl(v.thumb)}>
+    <div class="thumb" data-act="play" data-id="${v.id}" role="button" tabindex="0" aria-label="Putar video ${esc(title)}" ${safeBgUrl(v.thumb)}>
       ${v.thumb ? '' : `<div class="noimg">${I.film}</div>`}
       <span class="thumb-status ${st.cls}">${st.icon}${st.text}</span>
       <span class="thumb-play ${hasVid ? 'has-media' : ''}" aria-hidden="true">${I.play}</span>
       <div class="thumb-bottom">
         ${kicker ? `<div class="thumb-kicker">${esc(kicker)}</div>` : ''}
-        <div class="ttl">${esc(v.judul)}</div>
+        <div class="ttl">${esc(title)}</div>
       </div>
     </div>
     <div class="card-body">
@@ -465,6 +482,7 @@ function cardGrid(v) {
 }
 function cardList(v) {
   const t = ts(v), has = !isNaN(t), st = statusInfo(v), isDone = v.status === 'sudah';
+  const title = displayTitle(v);
   const when = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
   const subRel = has && v.status === 'siap' ? rel(t) : '';
   const hasVid = hasMedia(v);
@@ -475,17 +493,17 @@ function cardList(v) {
     subRel ? `<span class="${late(v) ? 'late' : ''}">${esc(subRel)}</span>` : ''
   ].filter(Boolean).join('<span class="sep" aria-hidden="true">·</span>');
   return `<article class="row-card" data-act="open" data-id="${v.id}">
-    <button class="row-thumb ${hasVid ? 'has-media' : ''}" data-act="play" data-id="${v.id}" aria-label="Putar video ${esc(v.judul)}" ${safeBgUrl(v.thumb)}>
+    <button class="row-thumb ${hasVid ? 'has-media' : ''}" data-act="play" data-id="${v.id}" aria-label="Putar video ${esc(title)}" ${safeBgUrl(v.thumb)}>
       ${v.thumb ? '' : I.film}
       <span class="mini-play" aria-hidden="true">${I.play}</span>
     </button>
     <div class="row-main">
-      <div class="row-title">${esc(v.judul)}</div>
+      <div class="row-title">${esc(title)}</div>
       <div class="row-meta">${metaParts}</div>
       ${platformChipsHtml(v, 'row-plats')}
     </div>
     <div class="row-actions">
-      <button class="qbtn icon-only ${hasVid ? 'done-on' : ''}" data-act="play" data-id="${v.id}" aria-label="Lihat video ${esc(v.judul)}" title="Lihat video">${I.play}</button>
+      <button class="qbtn icon-only ${hasVid ? 'done-on' : ''}" data-act="play" data-id="${v.id}" aria-label="Lihat video ${esc(title)}" title="Lihat video">${I.play}</button>
       <button class="qbtn" data-act="copyall" data-id="${v.id}" aria-label="Salin caption dan hashtag">${I.copy}<span class="row-copy-lbl">Salin</span></button>
       <button class="qbtn icon-only ${isDone ? 'done-on' : ''}" data-act="togglest" data-id="${v.id}" aria-label="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}" title="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}">${isDone ? I.check : I.checkCircle}</button>
     </div>
@@ -554,8 +572,7 @@ function render() {
         <b>Bank video masih kosong</b>
         <p>Impor file cadangan JSON untuk memulihkan data dan jadwal Anda, atau tambahkan video baru.</p>
         <div class="empty-actions">
-          <button type="button" class="btn pri" style="width:auto;margin:0" data-act="scanjson">${I.search}<span>Cari .json di HP</span></button>
-          <label for="emptyImportGlobal" class="btn sec" style="width:auto;margin:0;cursor:pointer">${I.upload}<span>Impor JSON</span></label>
+          <label for="emptyImportGlobal" class="btn pri" style="width:auto;margin:0;cursor:pointer">${I.upload}<span>Impor JSON</span></label>
           <button type="button" class="btn sec" style="width:auto;margin:0" data-act="add">${I.plus}<span>Tambah Video</span></button>
         </div>`;
     }
@@ -766,7 +783,7 @@ async function openPlayer(id) {
   const v = get(id); if (!v) return;
   playerCur = id;
   revokePlayerUrl();
-  $('#playerTitle').textContent = v.judul || 'Pratinjau video';
+  $('#playerTitle').textContent = displayTitle(v);
   $('#playerMeta').textContent = v.file || 'Belum ada file video terhubung';
   const copyBtn = $('#playerCopyName');
   copyBtn.hidden = !v.file;
@@ -1119,13 +1136,13 @@ function openDetail(id) {
     </div>
     <div class="sh-body">
       <div class="detail-hero">
-        <button class="detail-cover ${hasMedia(v) ? 'has-media' : ''}" data-act="play" data-id="${v.id}" aria-label="Putar video ${esc(v.judul)}" ${safeBgUrl(v.thumb)}>
+        <button class="detail-cover ${hasMedia(v) ? 'has-media' : ''}" data-act="play" data-id="${v.id}" aria-label="Putar video ${esc(displayTitle(v))}" ${safeBgUrl(v.thumb)}>
           ${v.thumb ? '' : I.film}
           <span class="mini-play" aria-hidden="true">${I.play}</span>
         </button>
         <div class="detail-info">
-          <h4>${esc(v.judul)}</h4>
-          ${v.produk ? `<p class="detail-prod">${esc(v.produk)}</p>` : '<div style="height:6px"></div>'}
+          <h4>${esc(displayTitle(v))}</h4>
+          ${(v.produk && v.produk !== displayTitle(v)) ? `<p class="detail-prod">${esc(v.produk)}</p>` : '<div style="height:6px"></div>'}
           <div class="detail-sched">${schedHtml}</div>
         </div>
       </div>
@@ -1215,9 +1232,9 @@ function openForm(id) {
       <div class="form-sec">
         <div class="form-sec-title">Info video</div>
         <label class="l" for="fJudul">
-          <span>Judul video <small>otomatis dari nama file</small></span>
+          <span>Judul video <small>tampil di halaman depan</small></span>
         </label>
-        <input class="in" id="fJudul" value="${esc(draft.file || (v ? v.judul : ''))}" placeholder="Otomatis dari nama file video">
+        <input class="in" id="fJudul" value="${esc(v ? (v.judul || stripVideoExt(draft.file)) : stripVideoExt(draft.file))}" placeholder="Tulis judul video">
 
         <div class="l-row">
           <label for="fProduk"><span>Nama produk <small>opsional</small></span></label>
@@ -1408,10 +1425,11 @@ function openForm(id) {
   $('#fVideo').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     const name = await realFileName(f);
+    const prevFile = draft.file;
     draft.file = name;
     draft.videoFile = f;
     const fj = $('#fJudul');
-    if (fj) fj.value = name;
+    if (fj && looksLikeFileName(fj.value, prevFile)) fj.value = stripVideoExt(name);
     const sizeTxt = formatBytes(f.size);
     $('#fFile').textContent = sizeTxt ? `${name} · ${sizeTxt}` : name;
     const t = await makeThumb(f);
@@ -1471,8 +1489,8 @@ function makeThumb(file) {
   });
 }
 async function saveForm() {
-  const judul = ($('#fJudul')?.value || draft.file || '').trim();
-  if (!judul) { toast('Pilih file video dulu'); return; }
+  const judul = ($('#fJudul')?.value || $('#fProduk')?.value || stripVideoExt(draft.file) || '').trim();
+  if (!judul) { toast('Tulis judul atau pilih file video dulu'); return; }
   let kat = $('#fCat').value;
   if (kat === '__new') {
     kat = $('#fCatNew').value.trim();
@@ -1619,7 +1637,6 @@ function openSettings() {
             ? `<button type="button" class="btn sec" data-act="sharejson">Bagikan JSON</button>`
             : `<button type="button" class="btn sec" data-act="export">Unduh JSON</button>`}
         </div>
-        <button type="button" class="btn sec" data-act="scanjson" style="margin-top:8px">${I.search}<span>Cari file .json di HP</span></button>
         <label class="toggle"><span>Simpan otomatis cadangan JSON lokal</span><input type="checkbox" id="sAutoBackup" ${S.set.autoBackup !== false ? 'checked' : ''}></label>
         <div class="backup-subhead"><span>Riwayat cadangan lokal</span><span id="backupCountLbl"></span></div>
         <div class="backup-list" id="backupHistory"><p class="hint" style="margin:2px 0 0">Memuat riwayat cadangan...</p></div>
@@ -2048,126 +2065,6 @@ async function exportData() {
   toast('File cadangan JSON diunduh');
 }
 
-let scannedJsonFiles = [];
-function markJsonScanSeen() {
-  try { localStorage.setItem(JSON_SCAN_SEEN_KEY, '1'); } catch (e) {}
-}
-function closeJsonScanModal() {
-  const scrim = $('#jsonScanScrim');
-  if (scrim) scrim.hidden = true;
-  markJsonScanSeen();
-}
-function formatScanMeta(it) {
-  const parts = [];
-  if (it.folder) parts.push(it.folder);
-  if (it.mtime) {
-    const dt = new Date(it.mtime);
-    if (!isNaN(dt.getTime())) parts.push(`${dtfShort.format(dt)}, ${tf.format(dt)}`);
-  }
-  if (it.size) parts.push(formatBytes(it.size));
-  return parts.join(' · ') || 'File JSON';
-}
-function renderJsonScanList() {
-  const statEl = $('#jsonScanStat');
-  const listEl = $('#jsonScanList');
-  if (!statEl || !listEl) return;
-  if (!scannedJsonFiles.length) {
-    statEl.textContent = hasNativeJsonScan()
-      ? 'Tidak ada file .json cadangan yang ditemukan otomatis.'
-      : 'Pemindaian otomatis penyimpanan HP tersedia di aplikasi Android.';
-    listEl.innerHTML = `<div class="json-scan-empty">Tidak ada file <b>kontenmanajemen(...).json</b> yang terdeteksi otomatis. Anda tetap bisa memilih file secara manual lewat tombol di bawah.</div>`;
-    return;
-  }
-  statEl.textContent = `Ditemukan ${scannedJsonFiles.length} file .json. Ketuk file yang ingin dipulihkan:`;
-  listEl.innerHTML = scannedJsonFiles.map((it, i) => `
-    <button type="button" class="json-scan-item" data-act="pickjsonbackup" data-i="${i}">
-      <div class="json-scan-main">
-        <div class="json-scan-top">
-          <span class="json-scan-name">${esc(it.name)}</span>
-          ${it.matched ? '<span class="json-scan-badge">Cocok</span>' : ''}
-        </div>
-        <div class="json-scan-meta">${esc(formatScanMeta(it))}</div>
-      </div>
-      <span class="json-scan-act">Pilih</span>
-    </button>
-  `).join('');
-}
-async function openJsonScanModal({ auto = false } = {}) {
-  const scrim = $('#jsonScanScrim');
-  if (!scrim) return;
-  if (auto) {
-    if (S.videos.length > 0) return;
-    try { if (localStorage.getItem(JSON_SCAN_SEEN_KEY)) return; } catch (e) {}
-  }
-  let items = [];
-  if (!auto) {
-    const statEl = $('#jsonScanStat');
-    const listEl = $('#jsonScanList');
-    if (statEl) statEl.textContent = 'Mencari file .json di penyimpanan HP...';
-    if (listEl) listEl.innerHTML = '';
-    scrim.hidden = false;
-  }
-  if (hasNativeJsonScan()) {
-    try {
-      const r = await FolderSync.scanJsonBackups();
-      items = Array.isArray(r && r.files) ? r.files : [];
-    } catch (e) {
-      items = [];
-    }
-  } else {
-    try {
-      const localSnaps = await getIdbSnapshots();
-      items = localSnaps.map(s => ({
-        name: s.name || 'kontenmanajemen.json',
-        folder: s.location || 'Cadangan lokal browser',
-        size: s.size || 0,
-        mtime: s.savedAt || 0,
-        matched: true,
-        source: 'idb',
-        json: s.json || ''
-      }));
-    } catch (e) {
-      items = [];
-    }
-  }
-  scannedJsonFiles = items;
-  if (auto) {
-    if (!items.length) {
-      markJsonScanSeen();
-      return;
-    }
-    scrim.hidden = false;
-  }
-  renderJsonScanList();
-}
-async function pickScannedJson(idx) {
-  const it = scannedJsonFiles[idx];
-  if (!it) return;
-  let raw = '';
-  if (it.source === 'idb' && it.json) {
-    raw = it.json;
-  } else if (hasNativeJsonScan()) {
-    try {
-      const r = await FolderSync.readJsonFile({ uri: it.uri || '', path: it.path || '' });
-      if (!r || !r.ok || !r.content) {
-        toast((r && r.error) || 'Gagal membaca file JSON');
-        return;
-      }
-      raw = r.content;
-    } catch (e) {
-      toast('Gagal membaca file JSON');
-      return;
-    }
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    closeJsonScanModal();
-    restoreFromJsonObject(parsed);
-  } catch (e) {
-    toast('File cadangan tidak valid');
-  }
-}
-
 async function readBackupEntry(entry) {
   if (!entry) return null;
   if (entry.source === 'idb') return entry.json || null;
@@ -2352,7 +2249,6 @@ async function backfillSizes() {
   }
   if (dirty) save();
 }
-const VIDEO_EXT_RE = /\.(mp4|mov|m4v|mkv|webm|avi|3gp)$/i;
 const isVideoFile = f => !!f && ((f.type && f.type.startsWith('video/')) || VIDEO_EXT_RE.test(f.name || ''));
 let scannedFolders = [];
 let diagFiles = [];
@@ -2789,7 +2685,6 @@ function restoreFromJsonObject(d) {
       S = normalizeState(d);
       S.videos.forEach(v => { if (!v.srcSize && v.localSize) v.srcSize = v.localSize; delete v.localUri; delete v.localPath; delete v.localSize; });
       pruneExpiredUploaded(false);
-      markJsonScanSeen();
       save(); render(); closeSheet();
       const unlinked = S.videos.filter(v => !hasMedia(v)).length;
       if (unlinked > 0 && hasNativeAutoScan()) {
@@ -3225,9 +3120,6 @@ document.addEventListener('click', async e => {
       toast('File cadangan JSON diunduh');
       break;
     }
-    case 'scanjson': openJsonScanModal({ auto: false }); break;
-    case 'closejsonscan': closeJsonScanModal(); break;
-    case 'pickjsonbackup': pickScannedJson(+b.dataset.i); break;
     case 'bkdel': {
       const entry = backupCacheList[+b.dataset.i];
       if (!entry) break;
@@ -3297,16 +3189,17 @@ $('#playerPick').addEventListener('change', async e => {
   if (!f || playerCur == null) return;
   const name = await realFileName(f);
   if (playerCur === '__draft') {
+    const prevFile = draft.file;
     draft.file = name;
     draft.videoFile = f;
     const fj = $('#fJudul');
-    if (fj) fj.value = name;
+    if (fj && looksLikeFileName(fj.value, prevFile)) fj.value = stripVideoExt(name);
     const ff = $('#fFile');
     if (ff) ff.textContent = formatBytes(f.size) ? `${name} · ${formatBytes(f.size)}` : name;
     const t = await makeThumb(f);
     if (t) draft.thumb = t;
     setThumbPreview();
-    openPlayerWithFile(f, name);
+    openPlayerWithFile(f, (fj && fj.value.trim()) || stripVideoExt(name));
     return;
   }
   const v = get(playerCur);
@@ -3315,8 +3208,9 @@ $('#playerPick').addEventListener('change', async e => {
     try { await FolderSync.deleteLocalFile({ path: v.localPath }); } catch (err) {}
   }
   delete v.localUri; delete v.localPath; delete v.localSize;
+  const oldFile = v.file;
   v.file = name;
-  v.judul = name;
+  if (looksLikeFileName(v.judul, oldFile)) v.judul = stripVideoExt(name);
   v.srcSize = f.size || 0;
   const saved = await saveVideoFile(playerCur, f);
   const t = await makeThumb(f);
@@ -3429,7 +3323,6 @@ document.addEventListener('keydown', e => {
   }
   if (e.key === 'Escape') {
     if (!$('#confirmScrim').hidden) closeConfirm();
-    else if (!$('#jsonScanScrim').hidden) closeJsonScanModal();
     else if (!$('#folderScrim').hidden) closeFolderModal();
     else if (!$('#dtScrim').hidden) closeDtPicker();
     else if (!$('#playerScrim').hidden) {
@@ -3443,7 +3336,6 @@ document.addEventListener('keydown', e => {
 if (AppP) {
   AppP.addListener('backButton', () => {
     if (!$('#confirmScrim').hidden) closeConfirm();
-    else if (!$('#jsonScanScrim').hidden) closeJsonScanModal();
     else if (!$('#folderScrim').hidden) closeFolderModal();
     else if (!$('#dtScrim').hidden) closeDtPicker();
     else if (!$('#playerScrim').hidden) {
@@ -3462,7 +3354,6 @@ applyTheme(getTheme(), false);
 pruneExpiredUploaded(true);
 render();
 hydrateMediaIds().then(() => autoSyncDeviceVideos({ silent: true }));
-openJsonScanModal({ auto: true });
 initNotif();
 })();
 // Uji release APK otomatis tiap push ke main (2026-12-24).
