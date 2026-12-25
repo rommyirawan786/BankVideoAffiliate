@@ -40,6 +40,7 @@ const I = {
   download: svg('<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'),
   moon: svg('<path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>'),
+  search: svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
   film: svg('<rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3.5v11L16 14z" fill="currentColor" stroke="none"/>', 'width="30" height="30"')
 };
 function getTheme() {
@@ -77,8 +78,10 @@ const LN = P.LocalNotifications, AppP = P.App, FS = P.Filesystem, Share = P.Shar
 const hasNativeFolderSync = () => !!(native && FolderSync && typeof FolderSync.pickFolder === 'function');
 const hasNativeAutoScan = () => !!(native && FolderSync && typeof FolderSync.scanDeviceVideos === 'function');
 const hasNativeJsonSave = () => !!(native && FolderSync && typeof FolderSync.saveJsonFile === 'function');
+const hasNativeJsonScan = () => !!(native && FolderSync && typeof FolderSync.scanJsonBackups === 'function' && typeof FolderSync.readJsonFile === 'function');
 const hasNativeCopyText = () => !!(native && FolderSync && typeof FolderSync.copyText === 'function');
 const hasNativeReadText = () => !!(native && FolderSync && typeof FolderSync.readText === 'function');
+const JSON_SCAN_SEEN_KEY = 'vam.jsonscan.seen';
 const BACKUP_META_KEY = 'vam.backup.meta';
 const BACKUP_DB = 'vam_json_backups';
 const BACKUP_STORE = 'snapshots';
@@ -551,7 +554,8 @@ function render() {
         <b>Bank video masih kosong</b>
         <p>Impor file cadangan JSON untuk memulihkan data dan jadwal Anda, atau tambahkan video baru.</p>
         <div class="empty-actions">
-          <label for="emptyImportGlobal" class="btn pri" style="width:auto;margin:0;cursor:pointer">${I.upload}<span>Impor JSON</span></label>
+          <button type="button" class="btn pri" style="width:auto;margin:0" data-act="scanjson">${I.search}<span>Cari .json di HP</span></button>
+          <label for="emptyImportGlobal" class="btn sec" style="width:auto;margin:0;cursor:pointer">${I.upload}<span>Impor JSON</span></label>
           <button type="button" class="btn sec" style="width:auto;margin:0" data-act="add">${I.plus}<span>Tambah Video</span></button>
         </div>`;
     }
@@ -1615,6 +1619,7 @@ function openSettings() {
             ? `<button type="button" class="btn sec" data-act="sharejson">Bagikan JSON</button>`
             : `<button type="button" class="btn sec" data-act="export">Unduh JSON</button>`}
         </div>
+        <button type="button" class="btn sec" data-act="scanjson" style="margin-top:8px">${I.search}<span>Cari file .json di HP</span></button>
         <label class="toggle"><span>Simpan otomatis cadangan JSON lokal</span><input type="checkbox" id="sAutoBackup" ${S.set.autoBackup !== false ? 'checked' : ''}></label>
         <div class="backup-subhead"><span>Riwayat cadangan lokal</span><span id="backupCountLbl"></span></div>
         <div class="backup-list" id="backupHistory"><p class="hint" style="margin:2px 0 0">Memuat riwayat cadangan...</p></div>
@@ -1707,16 +1712,15 @@ function backupStatusText() {
   const parts = [when, `${m.count ?? 0} video`, size].filter(Boolean).join(' · ');
   return `Tersimpan: ${parts}${m.location ? ` (${m.location})` : ''}`;
 }
-function backupFileName(withTime = false) {
+function backupFileName() {
   const now = new Date();
-  const y = now.getFullYear();
-  const mo = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
-  if (!withTime) return `cadangan-video-affiliate-${y}-${mo}-${d}.json`;
+  const mo = String(now.getMonth() + 1).padStart(2, '0');
+  const y = now.getFullYear();
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
   const ss = String(now.getSeconds()).padStart(2, '0');
-  return `cadangan-video-affiliate-${y}-${mo}-${d}-${hh}${mm}${ss}.json`;
+  return `kontenmanajemen(${d}-${mo}-${y}_${hh}-${mm}-${ss}).json`;
 }
 function buildBackupPayload() {
   return JSON.stringify(S, null, 2);
@@ -2042,6 +2046,126 @@ async function exportData() {
   downloadJsonBlob(json, name);
   setBackupMeta({ savedAt, name, location: 'Unduhan perangkat', count, size, source: 'download' });
   toast('File cadangan JSON diunduh');
+}
+
+let scannedJsonFiles = [];
+function markJsonScanSeen() {
+  try { localStorage.setItem(JSON_SCAN_SEEN_KEY, '1'); } catch (e) {}
+}
+function closeJsonScanModal() {
+  const scrim = $('#jsonScanScrim');
+  if (scrim) scrim.hidden = true;
+  markJsonScanSeen();
+}
+function formatScanMeta(it) {
+  const parts = [];
+  if (it.folder) parts.push(it.folder);
+  if (it.mtime) {
+    const dt = new Date(it.mtime);
+    if (!isNaN(dt.getTime())) parts.push(`${dtfShort.format(dt)}, ${tf.format(dt)}`);
+  }
+  if (it.size) parts.push(formatBytes(it.size));
+  return parts.join(' · ') || 'File JSON';
+}
+function renderJsonScanList() {
+  const statEl = $('#jsonScanStat');
+  const listEl = $('#jsonScanList');
+  if (!statEl || !listEl) return;
+  if (!scannedJsonFiles.length) {
+    statEl.textContent = hasNativeJsonScan()
+      ? 'Tidak ada file .json cadangan yang ditemukan otomatis.'
+      : 'Pemindaian otomatis penyimpanan HP tersedia di aplikasi Android.';
+    listEl.innerHTML = `<div class="json-scan-empty">Tidak ada file <b>kontenmanajemen(...).json</b> yang terdeteksi otomatis. Anda tetap bisa memilih file secara manual lewat tombol di bawah.</div>`;
+    return;
+  }
+  statEl.textContent = `Ditemukan ${scannedJsonFiles.length} file .json. Ketuk file yang ingin dipulihkan:`;
+  listEl.innerHTML = scannedJsonFiles.map((it, i) => `
+    <button type="button" class="json-scan-item" data-act="pickjsonbackup" data-i="${i}">
+      <div class="json-scan-main">
+        <div class="json-scan-top">
+          <span class="json-scan-name">${esc(it.name)}</span>
+          ${it.matched ? '<span class="json-scan-badge">Cocok</span>' : ''}
+        </div>
+        <div class="json-scan-meta">${esc(formatScanMeta(it))}</div>
+      </div>
+      <span class="json-scan-act">Pilih</span>
+    </button>
+  `).join('');
+}
+async function openJsonScanModal({ auto = false } = {}) {
+  const scrim = $('#jsonScanScrim');
+  if (!scrim) return;
+  if (auto) {
+    if (S.videos.length > 0) return;
+    try { if (localStorage.getItem(JSON_SCAN_SEEN_KEY)) return; } catch (e) {}
+  }
+  let items = [];
+  if (!auto) {
+    const statEl = $('#jsonScanStat');
+    const listEl = $('#jsonScanList');
+    if (statEl) statEl.textContent = 'Mencari file .json di penyimpanan HP...';
+    if (listEl) listEl.innerHTML = '';
+    scrim.hidden = false;
+  }
+  if (hasNativeJsonScan()) {
+    try {
+      const r = await FolderSync.scanJsonBackups();
+      items = Array.isArray(r && r.files) ? r.files : [];
+    } catch (e) {
+      items = [];
+    }
+  } else {
+    try {
+      const localSnaps = await getIdbSnapshots();
+      items = localSnaps.map(s => ({
+        name: s.name || 'kontenmanajemen.json',
+        folder: s.location || 'Cadangan lokal browser',
+        size: s.size || 0,
+        mtime: s.savedAt || 0,
+        matched: true,
+        source: 'idb',
+        json: s.json || ''
+      }));
+    } catch (e) {
+      items = [];
+    }
+  }
+  scannedJsonFiles = items;
+  if (auto) {
+    if (!items.length) {
+      markJsonScanSeen();
+      return;
+    }
+    scrim.hidden = false;
+  }
+  renderJsonScanList();
+}
+async function pickScannedJson(idx) {
+  const it = scannedJsonFiles[idx];
+  if (!it) return;
+  let raw = '';
+  if (it.source === 'idb' && it.json) {
+    raw = it.json;
+  } else if (hasNativeJsonScan()) {
+    try {
+      const r = await FolderSync.readJsonFile({ uri: it.uri || '', path: it.path || '' });
+      if (!r || !r.ok || !r.content) {
+        toast((r && r.error) || 'Gagal membaca file JSON');
+        return;
+      }
+      raw = r.content;
+    } catch (e) {
+      toast('Gagal membaca file JSON');
+      return;
+    }
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    closeJsonScanModal();
+    restoreFromJsonObject(parsed);
+  } catch (e) {
+    toast('File cadangan tidak valid');
+  }
 }
 
 async function readBackupEntry(entry) {
@@ -2665,6 +2789,7 @@ function restoreFromJsonObject(d) {
       S = normalizeState(d);
       S.videos.forEach(v => { if (!v.srcSize && v.localSize) v.srcSize = v.localSize; delete v.localUri; delete v.localPath; delete v.localSize; });
       pruneExpiredUploaded(false);
+      markJsonScanSeen();
       save(); render(); closeSheet();
       const unlinked = S.videos.filter(v => !hasMedia(v)).length;
       if (unlinked > 0 && hasNativeAutoScan()) {
@@ -3100,6 +3225,9 @@ document.addEventListener('click', async e => {
       toast('File cadangan JSON diunduh');
       break;
     }
+    case 'scanjson': openJsonScanModal({ auto: false }); break;
+    case 'closejsonscan': closeJsonScanModal(); break;
+    case 'pickjsonbackup': pickScannedJson(+b.dataset.i); break;
     case 'bkdel': {
       const entry = backupCacheList[+b.dataset.i];
       if (!entry) break;
@@ -3301,6 +3429,7 @@ document.addEventListener('keydown', e => {
   }
   if (e.key === 'Escape') {
     if (!$('#confirmScrim').hidden) closeConfirm();
+    else if (!$('#jsonScanScrim').hidden) closeJsonScanModal();
     else if (!$('#folderScrim').hidden) closeFolderModal();
     else if (!$('#dtScrim').hidden) closeDtPicker();
     else if (!$('#playerScrim').hidden) {
@@ -3314,6 +3443,7 @@ document.addEventListener('keydown', e => {
 if (AppP) {
   AppP.addListener('backButton', () => {
     if (!$('#confirmScrim').hidden) closeConfirm();
+    else if (!$('#jsonScanScrim').hidden) closeJsonScanModal();
     else if (!$('#folderScrim').hidden) closeFolderModal();
     else if (!$('#dtScrim').hidden) closeDtPicker();
     else if (!$('#playerScrim').hidden) {
@@ -3332,6 +3462,7 @@ applyTheme(getTheme(), false);
 pruneExpiredUploaded(true);
 render();
 hydrateMediaIds().then(() => autoSyncDeviceVideos({ silent: true }));
+openJsonScanModal({ auto: true });
 initNotif();
 })();
 // Uji release APK otomatis tiap push ke main (2026-12-24).

@@ -297,6 +297,7 @@ import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.util.Base64;
@@ -320,6 +321,8 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -973,7 +976,7 @@ public class FolderSyncPlugin extends Plugin {
     }
 
     private String pendingJsonContent = null;
-    private String pendingJsonName = "cadangan-video-affiliate.json";
+    private String pendingJsonName = "kontenmanajemen.json";
 
     @PluginMethod
     public void saveJsonFile(PluginCall call) {
@@ -982,9 +985,9 @@ public class FolderSyncPlugin extends Plugin {
             call.reject("Isi file JSON kosong");
             return;
         }
-        String fileName = call.getString("fileName", "cadangan-video-affiliate.json");
+        String fileName = call.getString("fileName", "kontenmanajemen.json");
         if (fileName == null || fileName.trim().isEmpty()) {
-            fileName = "cadangan-video-affiliate.json";
+            fileName = "kontenmanajemen.json";
         }
         if (!fileName.toLowerCase(Locale.ROOT).endsWith(".json")) {
             fileName = fileName + ".json";
@@ -1041,6 +1044,286 @@ public class FolderSyncPlugin extends Plugin {
                     call.resolve(res);
                 } catch (Exception e) {
                     call.reject("Gagal menyimpan JSON: " + e.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    private boolean isLikelyBackupName(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.contains("kontenmanajemen")
+            || lower.contains("konten-manajemen")
+            || lower.contains("konten_manajemen")
+            || lower.contains("cadangan")
+            || lower.contains("bankvideo")
+            || lower.contains("bank-video")
+            || lower.contains("affiliate");
+    }
+
+    private boolean looksLikeBackupJson(InputStream is) {
+        if (is == null) return false;
+        try {
+            byte[] buf = new byte[4096];
+            int n = is.read(buf);
+            if (n <= 0) return false;
+            String head = new String(buf, 0, n, StandardCharsets.UTF_8).trim();
+            return head.startsWith("{") && head.contains("\\"videos\\"");
+        } catch (Exception e) {
+            return false;
+        } finally {
+            try { is.close(); } catch (Exception e) {}
+        }
+    }
+
+    private void addJsonCandidate(
+        List<JSObject> out,
+        Set<String> seenKeys,
+        String name,
+        String uriStr,
+        String pathStr,
+        String folderLabel,
+        long size,
+        long mtime,
+        boolean nameMatch,
+        boolean contentVerified
+    ) {
+        if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".json")) return;
+        if (size <= 0) return;
+        String dedupKey = (pathStr != null && !pathStr.isEmpty())
+            ? ("p:" + pathStr.toLowerCase(Locale.ROOT))
+            : ("n:" + name.toLowerCase(Locale.ROOT) + ":" + size);
+        String nameSizeKey = "ns:" + name.toLowerCase(Locale.ROOT) + ":" + size;
+        if (seenKeys.contains(dedupKey) || seenKeys.contains(nameSizeKey)) return;
+        seenKeys.add(dedupKey);
+        seenKeys.add(nameSizeKey);
+
+        String lower = name.toLowerCase(Locale.ROOT);
+        int priority = lower.startsWith("kontenmanajemen") ? 3 : (nameMatch ? 2 : (contentVerified ? 1 : 0));
+        JSObject obj = new JSObject();
+        obj.put("name", name);
+        obj.put("uri", uriStr == null ? "" : uriStr);
+        obj.put("path", pathStr == null ? "" : pathStr);
+        obj.put("folder", (folderLabel == null || folderLabel.trim().isEmpty()) ? "Penyimpanan HP" : folderLabel.trim());
+        obj.put("size", size);
+        obj.put("mtime", mtime);
+        obj.put("matched", priority > 0);
+        obj.put("priority", priority);
+        out.add(obj);
+    }
+
+    private void scanDirForJson(File rootDir, String label, int maxDepth, List<JSObject> out, Set<String> seenKeys) {
+        if (rootDir == null || !rootDir.exists() || !rootDir.isDirectory()) return;
+        ArrayDeque<Object[]> stack = new ArrayDeque<>();
+        stack.push(new Object[] { rootDir, 0, label });
+        int visited = 0;
+        while (!stack.isEmpty() && visited < 120) {
+            Object[] cur = stack.pop();
+            File dir = (File) cur[0];
+            int depth = (Integer) cur[1];
+            String curLabel = (String) cur[2];
+            visited++;
+            File[] children;
+            try { children = dir.listFiles(); } catch (Exception e) { continue; }
+            if (children == null) continue;
+            for (File f : children) {
+                if (f == null) continue;
+                String fn = f.getName();
+                if (fn == null || fn.startsWith(".")) continue;
+                if (f.isDirectory()) {
+                    if (depth < maxDepth) {
+                        stack.push(new Object[] { f, depth + 1, curLabel + "/" + fn });
+                    }
+                    continue;
+                }
+                if (!fn.toLowerCase(Locale.ROOT).endsWith(".json")) continue;
+                long len = f.length();
+                if (len <= 0 || len > 50L * 1024L * 1024L) continue;
+                boolean nameMatch = isLikelyBackupName(fn);
+                boolean contentVerified = false;
+                if (!nameMatch) {
+                    try {
+                        contentVerified = looksLikeBackupJson(new FileInputStream(f));
+                    } catch (Exception e) {
+                        contentVerified = false;
+                    }
+                    if (!contentVerified) continue;
+                }
+                addJsonCandidate(
+                    out,
+                    seenKeys,
+                    fn,
+                    Uri.fromFile(f).toString(),
+                    f.getAbsolutePath(),
+                    curLabel,
+                    len,
+                    f.lastModified(),
+                    nameMatch,
+                    contentVerified
+                );
+            }
+        }
+    }
+
+    @PluginMethod
+    public void scanJsonBackups(PluginCall call) {
+        final Context ctx = getContext();
+        final ContentResolver cr = ctx.getContentResolver();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                List<JSObject> found = new ArrayList<>();
+                Set<String> seenKeys = new HashSet<>();
+
+                try {
+                    File dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    scanDirForJson(dlDir, "Download", 2, found, seenKeys);
+                } catch (Exception e) {}
+                try {
+                    File docDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
+                    scanDirForJson(docDir, "Documents", 2, found, seenKeys);
+                } catch (Exception e) {}
+                try {
+                    File appDoc = ctx.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+                    scanDirForJson(appDoc, "KontenManajemen", 2, found, seenKeys);
+                } catch (Exception e) {}
+                try {
+                    File appRoot = ctx.getExternalFilesDir(null);
+                    scanDirForJson(appRoot, "KontenManajemen", 2, found, seenKeys);
+                } catch (Exception e) {}
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Cursor cursor = null;
+                    try {
+                        Uri collection = MediaStore.Files.getContentUri("external");
+                        String[] proj = new String[] {
+                            MediaStore.Files.FileColumns._ID,
+                            MediaStore.Files.FileColumns.DISPLAY_NAME,
+                            MediaStore.Files.FileColumns.SIZE,
+                            MediaStore.Files.FileColumns.DATE_MODIFIED,
+                            MediaStore.Files.FileColumns.RELATIVE_PATH
+                        };
+                        String sel = MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?";
+                        String[] selArgs = new String[] { "%.json" };
+                        String sort = MediaStore.Files.FileColumns.DATE_MODIFIED + " DESC";
+                        cursor = cr.query(collection, proj, sel, selArgs, sort);
+                        if (cursor != null) {
+                            int idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID);
+                            int nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME);
+                            int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE);
+                            int modCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED);
+                            int relCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.RELATIVE_PATH);
+                            int scanned = 0;
+                            while (cursor.moveToNext() && scanned < 150) {
+                                scanned++;
+                                String name = cursor.getString(nameCol);
+                                if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".json")) continue;
+                                long size = cursor.getLong(sizeCol);
+                                if (size <= 0 || size > 50L * 1024L * 1024L) continue;
+                                long mtime = cursor.getLong(modCol) * 1000L;
+                                long id = cursor.getLong(idCol);
+                                String relPath = relCol >= 0 ? cursor.getString(relCol) : "";
+                                if (relPath != null && relPath.endsWith("/")) relPath = relPath.substring(0, relPath.length() - 1);
+                                Uri itemUri = ContentUris.withAppendedId(collection, id);
+                                boolean nameMatch = isLikelyBackupName(name);
+                                boolean contentVerified = false;
+                                if (!nameMatch) {
+                                    try {
+                                        contentVerified = looksLikeBackupJson(cr.openInputStream(itemUri));
+                                    } catch (Exception e) {
+                                        contentVerified = false;
+                                    }
+                                    if (!contentVerified) continue;
+                                }
+                                addJsonCandidate(
+                                    found,
+                                    seenKeys,
+                                    name,
+                                    itemUri.toString(),
+                                    "",
+                                    relPath,
+                                    size,
+                                    mtime,
+                                    nameMatch,
+                                    contentVerified
+                                );
+                            }
+                        }
+                    } catch (Exception e) {
+                    } finally {
+                        if (cursor != null) {
+                            try { cursor.close(); } catch (Exception e) {}
+                        }
+                    }
+                }
+
+                Collections.sort(found, new Comparator<JSObject>() {
+                    @Override
+                    public int compare(JSObject a, JSObject b) {
+                        int pa = a.optInt("priority", 0);
+                        int pb = b.optInt("priority", 0);
+                        if (pa != pb) return Integer.compare(pb, pa);
+                        long ma = a.optLong("mtime", 0L);
+                        long mb = b.optLong("mtime", 0L);
+                        return Long.compare(mb, ma);
+                    }
+                });
+
+                JSArray arr = new JSArray();
+                int limit = Math.min(found.size(), 50);
+                for (int i = 0; i < limit; i++) {
+                    arr.put(found.get(i));
+                }
+                JSObject res = new JSObject();
+                res.put("files", arr);
+                res.put("total", arr.length());
+                call.resolve(res);
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void readJsonFile(PluginCall call) {
+        final String uriStr = call.getString("uri", "");
+        final String pathStr = call.getString("path", "");
+        final ContentResolver cr = getContext().getContentResolver();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                InputStream is = null;
+                try {
+                    if (uriStr != null && !uriStr.trim().isEmpty()) {
+                        is = cr.openInputStream(Uri.parse(uriStr.trim()));
+                    }
+                    if (is == null && pathStr != null && !pathStr.trim().isEmpty()) {
+                        File f = new File(pathStr.trim());
+                        if (f.exists() && f.isFile()) {
+                            is = new FileInputStream(f);
+                        }
+                    }
+                    if (is == null) {
+                        call.resolve(new JSObject().put("ok", false).put("error", "File tidak dapat dibuka"));
+                        return;
+                    }
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        baos.write(buf, 0, n);
+                    }
+                    byte[] bytes = baos.toByteArray();
+                    String content = new String(bytes, StandardCharsets.UTF_8);
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    res.put("content", content);
+                    res.put("size", bytes.length);
+                    call.resolve(res);
+                } catch (Exception e) {
+                    call.resolve(new JSObject().put("ok", false).put("error", "Gagal membaca file: " + e.getMessage()));
+                } finally {
+                    if (is != null) {
+                        try { is.close(); } catch (Exception e) {}
+                    }
                 }
             }
         }).start();
