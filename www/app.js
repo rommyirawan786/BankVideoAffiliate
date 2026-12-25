@@ -858,6 +858,16 @@ function openPlayerWithFile(file, titleText) {
   $('#playerScrim').hidden = false;
   vid.play().catch(() => {});
 }
+function setPlayerFullView(on) {
+  const scrim = $('#playerScrim');
+  if (!scrim) return;
+  const next = !!on;
+  const changed = scrim.classList.contains('full-view') !== next;
+  scrim.classList.toggle('full-view', next);
+  if (changed && next && !scrim.hidden) {
+    toast('Ketuk 2x untuk kembali');
+  }
+}
 function closePlayer() {
   const vid = $('#playerVideo');
   vid.onerror = null;
@@ -866,6 +876,7 @@ function closePlayer() {
   vid.load();
   revokePlayerUrl();
   $('#playerScrim').hidden = true;
+  setPlayerFullView(false);
   renderPlayerStatus(null);
   playerCur = null;
   updatePlayerNav();
@@ -3221,30 +3232,67 @@ $('#dtMin').addEventListener('change', e => { dtState.min = +e.target.value || 0
 (() => {
   const stage = $('#playerStage');
   if (!stage) return;
-  let sx = 0, sy = 0, tracking = false;
+  let sx = 0, sy = 0, st = 0, tracking = false, canSwipe = false;
+  let lastTapAt = 0, lastTapX = 0, lastTapY = 0, lastTouchToggleAt = 0;
+  const isInVideoControls = (target, clientY) => {
+    const vid = $('#playerVideo');
+    if (vid && !vid.hidden && target === vid) {
+      const rect = vid.getBoundingClientRect();
+      if (clientY > rect.bottom - 56) return true;
+    }
+    return false;
+  };
+  const toggleFullView = () => {
+    const scrim = $('#playerScrim');
+    const vid = $('#playerVideo');
+    if (!scrim || scrim.hidden || !vid || vid.hidden) return;
+    setPlayerFullView(!scrim.classList.contains('full-view'));
+  };
   stage.addEventListener('touchstart', e => {
-    if (playerCur == null || playerCur === '__draft' || e.touches.length !== 1) { tracking = false; return; }
+    if (playerCur == null || e.touches.length !== 1) { tracking = false; return; }
     if (e.target.closest('.player-nav')) { tracking = false; return; }
     const touch = e.touches[0];
-    const vid = $('#playerVideo');
-    if (vid && !vid.hidden && e.target === vid) {
-      const rect = vid.getBoundingClientRect();
-      if (touch.clientY > rect.bottom - 56) { tracking = false; return; }
-    }
+    if (isInVideoControls(e.target, touch.clientY)) { tracking = false; return; }
     sx = touch.clientX;
     sy = touch.clientY;
+    st = Date.now();
+    canSwipe = playerCur !== '__draft';
     tracking = true;
   }, { passive: true });
   stage.addEventListener('touchend', e => {
     if (!tracking || e.changedTouches.length !== 1) return;
     tracking = false;
-    const dx = e.changedTouches[0].clientX - sx;
-    const dy = e.changedTouches[0].clientY - sy;
-    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - sx;
+    const dy = touch.clientY - sy;
+    const dt = Date.now() - st;
+    if (canSwipe && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      lastTapAt = 0;
       stepPlayer(dx < 0 ? 1 : -1);
+      return;
     }
-  }, { passive: true });
+    if (Math.abs(dx) < 20 && Math.abs(dy) < 20 && dt < 300) {
+      const now = Date.now();
+      const closeEnough = Math.hypot(touch.clientX - lastTapX, touch.clientY - lastTapY) < 42;
+      if (now - lastTapAt <= 320 && closeEnough) {
+        lastTapAt = 0;
+        lastTouchToggleAt = now;
+        if (e.cancelable) e.preventDefault();
+        toggleFullView();
+      } else {
+        lastTapAt = now;
+        lastTapX = touch.clientX;
+        lastTapY = touch.clientY;
+      }
+    }
+  }, { passive: false });
   stage.addEventListener('touchcancel', () => { tracking = false; }, { passive: true });
+  stage.addEventListener('dblclick', e => {
+    if (Date.now() - lastTouchToggleAt < 500) return;
+    if (e.target.closest('.player-nav')) return;
+    if (isInVideoControls(e.target, e.clientY)) return;
+    toggleFullView();
+  });
 })();
 document.addEventListener('keydown', e => {
   if (!$('#playerScrim').hidden && playerCur != null && playerCur !== '__draft') {
@@ -3255,7 +3303,10 @@ document.addEventListener('keydown', e => {
     if (!$('#confirmScrim').hidden) closeConfirm();
     else if (!$('#folderScrim').hidden) closeFolderModal();
     else if (!$('#dtScrim').hidden) closeDtPicker();
-    else if (!$('#playerScrim').hidden) closePlayer();
+    else if (!$('#playerScrim').hidden) {
+      if ($('#playerScrim').classList.contains('full-view')) setPlayerFullView(false);
+      else closePlayer();
+    }
     else if (sheetOpen) closeSheet();
   }
 });
@@ -3265,7 +3316,10 @@ if (AppP) {
     if (!$('#confirmScrim').hidden) closeConfirm();
     else if (!$('#folderScrim').hidden) closeFolderModal();
     else if (!$('#dtScrim').hidden) closeDtPicker();
-    else if (!$('#playerScrim').hidden) closePlayer();
+    else if (!$('#playerScrim').hidden) {
+      if ($('#playerScrim').classList.contains('full-view')) setPlayerFullView(false);
+      else closePlayer();
+    }
     else if (sheetOpen) closeSheet();
     else AppP.exitApp();
   });

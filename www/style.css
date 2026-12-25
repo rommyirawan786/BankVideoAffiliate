@@ -1810,6 +1810,26 @@ html[data-theme="light"] .player-done-btn.on{
 .player-actions #playerCopyName{
   grid-column:1 / -1;
 }
+.player-scrim.full-view{
+  background:#000;
+}
+.player-scrim.full-view .player-box{
+  background:#000;
+}
+.player-scrim.full-view .sh-head,
+.player-scrim.full-view .player-status-bar,
+.player-scrim.full-view .player-actions{
+  display:none;
+}
+.player-scrim.full-view .player-stage{
+  min-height:100dvh;
+  background:#000;
+  padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+.player-scrim.full-view .player-nav{
+  background:rgba(17,17,16,.45);
+  border-color:rgba(255,255,255,.16);
+}
 
 /* Toast */
 .toast{
