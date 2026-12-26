@@ -291,6 +291,7 @@ import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -972,75 +973,232 @@ public class FolderSyncPlugin extends Plugin {
         }).start();
     }
 
-    private String pendingJsonContent = null;
-    private String pendingJsonName = "kontenmanajemen.json";
+    private static final String BACKUP_PREFS = "konten_manajemen_backup";
+    private static final String KEY_PENDING_NAME = "pending_json_name";
+    private static final String PENDING_BACKUP_FILE = "pending_backup.json";
+
+    private File getPendingBackupFile() {
+        return new File(getContext().getCacheDir(), PENDING_BACKUP_FILE);
+    }
+
+    private String sanitizeBackupFileName(String raw) {
+        String name = (raw == null) ? "" : raw.trim();
+        name = name.replaceAll("[\\\\\\\\/:*?\\"<>|\\\\p{Cntrl}]", "_").trim();
+        if (name.isEmpty()) name = "kontenmanajemen.json";
+        if (!name.toLowerCase(Locale.ROOT).endsWith(".json")) {
+            name = name + ".json";
+        }
+        return name;
+    }
+
+    private void savePendingName(String name) {
+        try {
+            SharedPreferences sp = getContext().getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE);
+            sp.edit().putString(KEY_PENDING_NAME, name).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private String loadPendingName() {
+        try {
+            SharedPreferences sp = getContext().getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE);
+            String n = sp.getString(KEY_PENDING_NAME, "kontenmanajemen.json");
+            return sanitizeBackupFileName(n);
+        } catch (Throwable ignored) {
+            return "kontenmanajemen.json";
+        }
+    }
+
+    private void clearPendingBackup() {
+        try {
+            File f = getPendingBackupFile();
+            if (f.exists()) f.delete();
+        } catch (Throwable ignored) {}
+        try {
+            SharedPreferences sp = getContext().getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE);
+            sp.edit().remove(KEY_PENDING_NAME).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private OutputStream openWriteStreamSafe(ContentResolver cr, Uri uri) throws Exception {
+        Exception lastErr = null;
+        for (String mode : new String[]{"w", "wt", null}) {
+            try {
+                OutputStream os = (mode == null) ? cr.openOutputStream(uri) : cr.openOutputStream(uri, mode);
+                if (os != null) return os;
+            } catch (Exception e) {
+                lastErr = e;
+            }
+        }
+        if (lastErr != null) throw lastErr;
+        throw new Exception("Tidak bisa membuka lokasi penyimpanan");
+    }
+
+    private void launchCreateDocumentSafe(PluginCall call, String safeName) {
+        final Activity act = getActivity();
+        if (act == null || act.isFinishing()) {
+            clearPendingBackup();
+            call.reject("Aktivitas aplikasi tidak siap untuk menyimpan file");
+            return;
+        }
+        String[] mimeTries = new String[]{"application/json", "text/plain", "*/*"};
+        Throwable lastErr = null;
+        for (String mime : mimeTries) {
+            try {
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType(mime);
+                intent.putExtra(Intent.EXTRA_TITLE, safeName);
+                startActivityForResult(call, intent, "onJsonSaved");
+                return;
+            } catch (Throwable t) {
+                lastErr = t;
+            }
+        }
+        clearPendingBackup();
+        call.reject("Tidak bisa membuka pemilih file HP: " + (lastErr != null ? lastErr.getMessage() : "tidak didukung"));
+    }
+
+    @PluginMethod
+    public void beginJsonBackup(PluginCall call) {
+        try {
+            String safeName = sanitizeBackupFileName(call.getString("fileName", "kontenmanajemen.json"));
+            File tmp = getPendingBackupFile();
+            if (tmp.getParentFile() != null && !tmp.getParentFile().exists()) tmp.getParentFile().mkdirs();
+            try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
+                fos.flush();
+            }
+            savePendingName(safeName);
+            JSObject out = new JSObject();
+            out.put("ok", true);
+            out.put("fileName", safeName);
+            call.resolve(out);
+        } catch (Throwable t) {
+            call.reject("Gagal menyiapkan file backup: " + t.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void appendJsonBackup(PluginCall call) {
+        try {
+            String chunk = call.getString("chunk", "");
+            if (chunk != null && !chunk.isEmpty()) {
+                File tmp = getPendingBackupFile();
+                byte[] bytes = chunk.getBytes(StandardCharsets.UTF_8);
+                try (FileOutputStream fos = new FileOutputStream(tmp, true)) {
+                    fos.write(bytes);
+                }
+            }
+            call.resolve(new JSObject().put("ok", true));
+        } catch (Throwable t) {
+            clearPendingBackup();
+            call.reject("Gagal menulis potongan backup: " + t.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void commitJsonBackup(PluginCall call) {
+        try {
+            File tmp = getPendingBackupFile();
+            if (!tmp.exists() || tmp.length() == 0L) {
+                clearPendingBackup();
+                call.reject("File backup sementara kosong atau tidak ditemukan");
+                return;
+            }
+            String reqName = call.getString("fileName", "");
+            String safeName = (reqName != null && !reqName.trim().isEmpty())
+                ? sanitizeBackupFileName(reqName)
+                : loadPendingName();
+            savePendingName(safeName);
+            launchCreateDocumentSafe(call, safeName);
+        } catch (Throwable t) {
+            clearPendingBackup();
+            call.reject("Gagal membuka dialog simpan JSON: " + t.getMessage());
+        }
+    }
 
     @PluginMethod
     public void saveJsonFile(PluginCall call) {
         String content = call.getString("content");
-        if (content == null) {
+        if (content == null || content.isEmpty()) {
             call.reject("Isi file JSON kosong");
             return;
         }
-        String fileName = call.getString("fileName", "kontenmanajemen.json");
-        if (fileName == null || fileName.trim().isEmpty()) {
-            fileName = "kontenmanajemen.json";
+        String safeName = sanitizeBackupFileName(call.getString("fileName", "kontenmanajemen.json"));
+        try {
+            File tmp = getPendingBackupFile();
+            if (tmp.getParentFile() != null && !tmp.getParentFile().exists()) tmp.getParentFile().mkdirs();
+            try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
+                byte[] buf;
+                int chunkChars = 65536;
+                for (int i = 0; i < content.length(); i += chunkChars) {
+                    int end = Math.min(content.length(), i + chunkChars);
+                    buf = content.substring(i, end).getBytes(StandardCharsets.UTF_8);
+                    fos.write(buf);
+                }
+                fos.flush();
+            }
+            savePendingName(safeName);
+            launchCreateDocumentSafe(call, safeName);
+        } catch (Throwable t) {
+            clearPendingBackup();
+            call.reject("Gagal menyiapkan file JSON: " + t.getMessage());
         }
-        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".json")) {
-            fileName = fileName + ".json";
-        }
-        pendingJsonContent = content;
-        pendingJsonName = fileName.trim();
-
-        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("application/json");
-        intent.putExtra(Intent.EXTRA_TITLE, pendingJsonName);
-        intent.putExtra("android.content.extra.SHOW_ADVANCED", true);
-        startActivityForResult(call, intent, "onJsonSaved");
     }
 
     @ActivityCallback
-    private void onJsonSaved(PluginCall call, ActivityResult result) {
-        final String data = pendingJsonContent;
-        final String fallbackName = pendingJsonName;
-        pendingJsonContent = null;
-
-        if (call == null) return;
-        if (result.getResultCode() != Activity.RESULT_OK
+    private void onJsonSaved(final PluginCall call, final ActivityResult result) {
+        if (call == null) {
+            clearPendingBackup();
+            return;
+        }
+        if (result == null
+            || result.getResultCode() != Activity.RESULT_OK
             || result.getData() == null
             || result.getData().getData() == null) {
+            clearPendingBackup();
             JSObject out = new JSObject();
             out.put("cancelled", true);
             call.resolve(out);
             return;
         }
-        if (data == null) {
-            call.reject("Data JSON tidak tersedia");
+
+        final File tmp = getPendingBackupFile();
+        final String fallbackName = loadPendingName();
+        final Uri uri = result.getData().getData();
+        final ContentResolver cr = getContext().getContentResolver();
+
+        if (!tmp.exists() || tmp.length() == 0L) {
+            clearPendingBackup();
+            call.reject("Data JSON tidak tersedia. Silakan coba backup ulang.");
             return;
         }
 
-        final Uri uri = result.getData().getData();
-        final ContentResolver cr = getContext().getContentResolver();
         new Thread(new Runnable() {
             @Override
             public void run() {
+                long total = 0L;
                 try {
-                    byte[] bytes = data.getBytes(StandardCharsets.UTF_8);
-                    try (OutputStream os = cr.openOutputStream(uri, "wt")) {
-                        if (os == null) throw new Exception("Tidak bisa membuka lokasi penyimpanan");
-                        os.write(bytes);
+                    try (InputStream in = new FileInputStream(tmp);
+                         OutputStream os = openWriteStreamSafe(cr, uri)) {
+                        byte[] buf = new byte[65536];
+                        int read;
+                        while ((read = in.read(buf)) != -1) {
+                            os.write(buf, 0, read);
+                            total += read;
+                        }
                         os.flush();
                     }
                     String savedName = queryDisplayName(cr, uri, fallbackName);
+                    clearPendingBackup();
                     JSObject res = new JSObject();
                     res.put("saved", true);
                     res.put("uri", uri.toString());
                     res.put("fileName", savedName);
-                    res.put("size", bytes.length);
+                    res.put("size", total);
                     call.resolve(res);
-                } catch (Exception e) {
-                    call.reject("Gagal menyimpan JSON: " + e.getMessage());
+                } catch (Throwable t) {
+                    clearPendingBackup();
+                    call.reject("Gagal menyimpan JSON: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
                 }
             }
         }).start();

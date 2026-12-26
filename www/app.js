@@ -2004,7 +2004,7 @@ function backupFileName() {
   return `kontenmanajemen(${d}-${mo}-${y}_${hh}-${mm}-${ss}).json`;
 }
 function buildBackupPayload() {
-  return JSON.stringify(S, null, 2);
+  return JSON.stringify(S);
 }
 function downloadJsonBlob(json, name) {
   const url = URL.createObjectURL(new Blob([json], { type: 'application/json;charset=utf-8' }));
@@ -2236,73 +2236,96 @@ async function createManualSnapshot() {
   toast('Cadangan JSON lokal tersimpan');
 }
 
+let jsonSaveBusy = false;
+async function saveJsonChunkedNative(name, json) {
+  const CHUNK_SIZE = 200000;
+  await FolderSync.beginJsonBackup({ fileName: name });
+  for (let i = 0; i < json.length; i += CHUNK_SIZE) {
+    const chunk = json.slice(i, i + CHUNK_SIZE);
+    await FolderSync.appendJsonBackup({ chunk });
+  }
+  return await FolderSync.commitJsonBackup({ fileName: name });
+}
 async function saveJsonToDevice() {
-  const json = buildBackupPayload();
-  const name = backupFileName(false);
-  const size = jsonByteSize(json);
-  const savedAt = Date.now();
-  const count = S.videos.length;
+  if (jsonSaveBusy) return;
+  jsonSaveBusy = true;
+  try {
+    const json = buildBackupPayload();
+    const name = backupFileName(false);
+    const size = jsonByteSize(json);
+    const savedAt = Date.now();
+    const count = S.videos.length;
 
-  // 1. Android APK: gunakan dialog SAF (ACTION_CREATE_DOCUMENT) agar bisa pilih folder HP sendiri
-  if (hasNativeJsonSave()) {
-    try {
-      const r = await FolderSync.saveJsonFile({ fileName: name, content: json });
-      if (r && r.cancelled) return;
-      if (r && r.saved) {
-        const savedName = r.fileName || name;
-        setBackupMeta({ savedAt, name: savedName, location: `Storage HP/${savedName}`, count, size: r.size || size, source: 'saf' });
-        toast(`JSON tersimpan di HP: ${savedName}`);
-        return;
+    // 1. Android APK: stream per-potongan ke file sementara lalu buka dialog SAF (ACTION_CREATE_DOCUMENT)
+    if (hasNativeJsonSave()) {
+      try {
+        const useChunked = typeof FolderSync.beginJsonBackup === 'function'
+          && typeof FolderSync.appendJsonBackup === 'function'
+          && typeof FolderSync.commitJsonBackup === 'function';
+        const r = useChunked
+          ? await saveJsonChunkedNative(name, json)
+          : await FolderSync.saveJsonFile({ fileName: name, content: json });
+        if (r && r.cancelled) return;
+        if (r && r.saved) {
+          const savedName = r.fileName || name;
+          setBackupMeta({ savedAt, name: savedName, location: `Storage HP/${savedName}`, count, size: r.size || size, source: 'saf' });
+          toast(`JSON tersimpan di HP: ${savedName}`);
+          return;
+        }
+      } catch (e) {
+        toast('Pemilih lokasi gagal dibuka. Mencoba simpan ke folder Dokumen...');
       }
-    } catch (e) {
-      toast('Gagal membuka pemilih lokasi. Menyimpan ke folder Dokumen...');
     }
-  }
-  // 2. Android APK fallback: simpan langsung ke Dokumen/KontenManajemen
-  if (FS) {
-    const written = await writeAndroidLocalFile(name, json);
-    if (written) {
-      setBackupMeta({ savedAt, name, location: written.location, count, size, source: 'fs' });
-      await renderBackupUI();
-      toast(`JSON tersimpan di ${written.location}`);
-      return;
-    }
-  }
-  // 3. Browser dengan File System Access API (bisa pilih folder & simpan langsung)
-  if (canUseSaveFilePicker()) {
-    try {
-      const handle = await window.showSaveFilePicker({
-        suggestedName: name,
-        types: [{ description: 'File Cadangan JSON', accept: { 'application/json': ['.json'] } }]
-      });
-      const ok = await writeToLinkedHandle(handle, json, true);
-      if (ok) {
-        await saveLinkedJsonHandle(handle);
-        const savedName = handle.name || name;
-        setBackupMeta({ savedAt, name: savedName, location: `File lokal/${savedName}`, count, size, source: 'handle' });
+    // 2. Android APK fallback: simpan langsung ke Dokumen/KontenManajemen
+    if (FS) {
+      const written = await writeAndroidLocalFile(name, json);
+      if (written) {
+        setBackupMeta({ savedAt, name, location: written.location, count, size, source: 'fs' });
         await renderBackupUI();
-        toast(`JSON tersimpan & ditautkan: ${savedName}`);
+        toast(`JSON tersimpan di ${written.location}`);
         return;
       }
-    } catch (e) {
-      if (e && e.name === 'AbortError') return;
     }
+    // 3. Browser dengan File System Access API (bisa pilih folder & simpan langsung)
+    if (canUseSaveFilePicker()) {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: name,
+          types: [{ description: 'File Cadangan JSON', accept: { 'application/json': ['.json'] } }]
+        });
+        const ok = await writeToLinkedHandle(handle, json, true);
+        if (ok) {
+          await saveLinkedJsonHandle(handle);
+          const savedName = handle.name || name;
+          setBackupMeta({ savedAt, name: savedName, location: `File lokal/${savedName}`, count, size, source: 'handle' });
+          await renderBackupUI();
+          toast(`JSON tersimpan & ditautkan: ${savedName}`);
+          return;
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+      }
+    }
+    // 4. Fallback universal: unduh langsung file JSON + simpan snapshot lokal
+    downloadJsonBlob(json, name);
+    await putSnapshotRecord({
+      id: `manual-${savedAt}`,
+      name,
+      json,
+      size,
+      count,
+      savedAt,
+      location: 'Unduhan perangkat',
+      isAuto: false
+    });
+    setBackupMeta({ savedAt, name, location: 'Unduhan perangkat', count, size, source: 'download' });
+    await renderBackupUI();
+    toast('File JSON diekspor ke perangkat');
+  } catch (e) {
+    toast('Gagal membuat file backup JSON');
+  } finally {
+    jsonSaveBusy = false;
   }
-  // 4. Fallback universal: unduh langsung file JSON + simpan snapshot lokal
-  downloadJsonBlob(json, name);
-  await putSnapshotRecord({
-    id: `manual-${savedAt}`,
-    name,
-    json,
-    size,
-    count,
-    savedAt,
-    location: 'Unduhan perangkat',
-    isAuto: false
-  });
-  setBackupMeta({ savedAt, name, location: 'Unduhan perangkat', count, size, source: 'download' });
-  await renderBackupUI();
-  toast('File JSON diekspor ke perangkat');
 }
 
 async function shareJsonData() {
