@@ -40,6 +40,9 @@ const I = {
   download: svg('<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'),
   moon: svg('<path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>'),
+  chevL: svg('<path d="m15 18-6-6 6-6"/>'),
+  chevR: svg('<path d="m9 18 6-6-6-6"/>'),
+  alert: svg('<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>'),
   film: svg('<rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3.5v11L16 14z" fill="currentColor" stroke="none"/>', 'width="30" height="30"')
 };
 function getTheme() {
@@ -80,6 +83,7 @@ const hasNativeJsonSave = () => !!(native && FolderSync && typeof FolderSync.sav
 const hasNativeCopyText = () => !!(native && FolderSync && typeof FolderSync.copyText === 'function');
 const hasNativeReadText = () => !!(native && FolderSync && typeof FolderSync.readText === 'function');
 const BACKUP_META_KEY = 'vam.backup.meta';
+const BACKUP_REMIND_KEY = 'vam.backup.remind';
 const BACKUP_DB = 'vam_json_backups';
 const BACKUP_STORE = 'snapshots';
 const HANDLE_STORE = 'handles';
@@ -143,12 +147,15 @@ let S = load();
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); }
   catch (e) { toast('Penyimpanan penuh. Hapus beberapa video atau ekspor cadangan.'); }
+  recordDataChange();
   syncNotifs();
   scheduleAutoBackup();
 }
 let savedView = 'grid';
-try { const v = localStorage.getItem(VIEW_KEY); if (v === 'list' || v === 'grid') savedView = v; } catch (e) {}
-const V = { cat: 'all', st: 'all', q: '', sort: 'schedule', view: savedView };
+try { const v = localStorage.getItem(VIEW_KEY); if (v === 'list' || v === 'grid' || v === 'agenda') savedView = v; } catch (e) {}
+const _today = new Date();
+const V = { cat: 'all', st: 'all', plat: 'all', q: '', sort: 'schedule', view: savedView, agendaYear: _today.getFullYear(), agendaMonth: _today.getMonth(), agendaDay: null, agendaReadyOnly: false };
+let lastAgendaTap = { day: null, ts: 0 };
 let cur = null, editing = null, draft = {}, sheetOpen = false, confirmCb = null;
 let playerCur = null, playerUrl = null;
 const mediaIds = new Set();
@@ -418,6 +425,7 @@ function list() {
   const filtered = S.videos.filter(v =>
     (V.cat === 'all' || (V.cat === '_none' ? !v.kat : v.kat === V.cat)) &&
     (V.st === 'all' || (V.st === 'telat' ? late(v) : v.status === V.st)) &&
+    (V.plat === 'all' || !(v.platforms && v.platforms[V.plat])) &&
     (!q || [v.judul, v.produk, v.caption, v.hashtag, v.kat, uploadedPlatformNames(v).join(' ')].join(' ').toLowerCase().includes(q))
   );
   return filtered.sort((a, b) => {
@@ -435,17 +443,19 @@ function stripVideoExt(s) {
 function looksLikeFileName(judul, file) {
   const j = String(judul || '').trim();
   if (!j) return true;
-  if (file && j.toLowerCase() === String(file).trim().toLowerCase()) return true;
+  const jl = j.toLowerCase();
+  if (file) {
+    const fl = String(file).trim().toLowerCase();
+    if (jl === fl) return true;
+    const fBase = stripVideoExt(file).toLowerCase();
+    if (fBase && jl === fBase) return true;
+  }
   return VIDEO_EXT_RE.test(j);
 }
 function displayTitle(v) {
   if (!v) return 'Tanpa judul';
-  const j = String(v.judul || '').trim();
   const p = String(v.produk || '').trim();
-  const f = String(v.file || '').trim();
-  if (j && !looksLikeFileName(j, f)) return j;
-  if (p) return p;
-  return stripVideoExt(j || f) || 'Tanpa judul';
+  return p || 'Tanpa judul';
 }
 function cardGrid(v) {
   const t = ts(v), has = !isNaN(t), st = statusInfo(v), isDone = v.status === 'sudah';
@@ -453,7 +463,7 @@ function cardGrid(v) {
   const dateLbl = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
   const subLbl = has
     ? (v.status === 'sudah' ? 'Sudah diupload' : rel(t))
-    : ((v.produk && v.produk !== title) ? v.produk : 'Atur jadwal tayang');
+    : 'Atur jadwal tayang';
   const subCls = v.status === 'sudah' ? 'ok' : (late(v) ? 'late' : '');
   const kicker = v.kat || '';
   const hasVid = hasMedia(v);
@@ -509,6 +519,159 @@ function cardList(v) {
     </div>
   </article>`;
 }
+function localDayKey(t) {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function agendaMonthLabel(y, m) {
+  return new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(new Date(y, m, 1));
+}
+function agendaDayHeading(dayKey) {
+  const [y, m, d] = dayKey.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const today = new Date();
+  const todayKey = localDayKey(today.getTime());
+  const tom = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+  const tomKey = localDayKey(tom.getTime());
+  const yest = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const yestKey = localDayKey(yest.getTime());
+  const base = new Intl.DateTimeFormat('id-ID', { weekday: 'short', day: 'numeric', month: 'short' }).format(dt);
+  if (dayKey === todayKey) return { text: `Hari ini · ${base}`, cls: 'is-today' };
+  if (dayKey === tomKey) return { text: `Besok · ${base}`, cls: '' };
+  if (dayKey === yestKey) return { text: `Kemarin · ${base}`, cls: '' };
+  return { text: base, cls: '' };
+}
+function agendaCard(v) {
+  const t = ts(v), has = !isNaN(t), st = statusInfo(v), isDone = v.status === 'sudah';
+  const title = displayTitle(v);
+  const timeTxt = has ? tf.format(t) : '--:--';
+  const hasVid = hasMedia(v);
+  const metaParts = [
+    `<span class="agenda-time ${st.cls}">${esc(timeTxt)}</span>`,
+    `<span class="row-st ${st.cls}">${st.text}</span>`,
+    v.kat ? `<span>${esc(v.kat)}</span>` : ''
+  ].filter(Boolean).join('<span class="sep" aria-hidden="true">·</span>');
+  return `<article class="row-card agenda-row" data-act="open" data-id="${v.id}">
+    <button class="row-thumb ${hasVid ? 'has-media' : ''}" data-act="play" data-id="${v.id}" aria-label="Putar video ${esc(title)}" ${safeBgUrl(v.thumb)}>
+      ${v.thumb ? '' : I.film}
+      <span class="mini-play" aria-hidden="true">${I.play}</span>
+    </button>
+    <div class="row-main">
+      <div class="row-title">${esc(title)}</div>
+      <div class="row-meta">${metaParts}</div>
+      ${platformChipsHtml(v, 'row-plats')}
+    </div>
+    <div class="row-actions">
+      <button class="qbtn icon-only ${hasVid ? 'done-on' : ''}" data-act="play" data-id="${v.id}" aria-label="Lihat video ${esc(title)}" title="Lihat video">${I.play}</button>
+      <button class="qbtn" data-act="copyall" data-id="${v.id}" aria-label="Salin caption dan hashtag">${I.copy}<span class="row-copy-lbl">Salin</span></button>
+      <button class="qbtn icon-only ${isDone ? 'done-on' : ''}" data-act="togglest" data-id="${v.id}" aria-label="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}" title="${isDone ? 'Kembalikan ke siap tayang' : 'Tandai sudah upload'}">${isDone ? I.check : I.checkCircle}</button>
+    </div>
+  </article>`;
+}
+function renderAgenda(items) {
+  const wrap = $('#agendaWrap');
+  if (!wrap) return;
+  const y = V.agendaYear, m = V.agendaMonth;
+  const firstDow = (new Date(y, m, 1).getDay() + 6) % 7; // Senin = 0
+  const daysInMonth = new Date(y, m + 1, 0).getDate();
+  const todayKey = localDayKey(Date.now());
+  const monthPrefix = `${y}-${String(m + 1).padStart(2, '0')}-`;
+
+  const byDay = new Map();
+  const unscheduled = [];
+  for (const v of items) {
+    const t = ts(v);
+    if (isNaN(t)) { unscheduled.push(v); continue; }
+    const k = localDayKey(t);
+    if (!byDay.has(k)) byDay.set(k, []);
+    byDay.get(k).push(v);
+  }
+  for (const arr of byDay.values()) {
+    arr.sort((a, b) => ts(a) - ts(b));
+  }
+
+  let dayCells = '';
+  for (let i = 0; i < firstDow; i++) dayCells += '<span class="agenda-day empty" aria-hidden="true"></span>';
+  for (let d = 1; d <= daysInMonth; d++) {
+    const k = `${monthPrefix}${String(d).padStart(2, '0')}`;
+    const arr = byDay.get(k) || [];
+    const hasLate = arr.some(late);
+    const hasWait = arr.some(v => v.status === 'siap' && !late(v));
+    const hasOk = arr.some(v => v.status === 'sudah');
+    const dots = [
+      hasLate ? '<i class="agenda-dot late"></i>' : '',
+      hasWait ? '<i class="agenda-dot wait"></i>' : '',
+      hasOk ? '<i class="agenda-dot ok"></i>' : ''
+    ].join('');
+    const isToday = k === todayKey;
+    const isOn = V.agendaDay === k;
+    const isReadyOn = isOn && V.agendaReadyOnly;
+    const readyCnt = arr.filter(v => v.status === 'siap').length;
+    const lbl = `${d} ${agendaMonthLabel(y, m)}${arr.length ? `, ${arr.length} video (${readyCnt} siap tayang)` : ''}`;
+    dayCells += `<button type="button" class="agenda-day ${isToday ? 'today' : ''} ${isOn ? 'on' : ''} ${isReadyOn ? 'ready-only' : ''}" data-act="agendaday" data-d="${k}" aria-pressed="${isOn}" aria-label="${esc(lbl)}">
+      <span>${d}</span>
+      <span class="agenda-dots" aria-hidden="true">${dots}</span>
+    </button>`;
+  }
+
+  const groupKeys = V.agendaDay
+    ? (byDay.has(V.agendaDay) ? [V.agendaDay] : [])
+    : Array.from(byDay.keys()).filter(k => k.startsWith(monthPrefix)).sort();
+
+  let groupsHtml = '';
+  for (const k of groupKeys) {
+    const rawArr = byDay.get(k) || [];
+    const arr = (V.agendaDay === k && V.agendaReadyOnly) ? rawArr.filter(v => v.status === 'siap') : rawArr;
+    if (!arr.length) continue;
+    const hd = agendaDayHeading(k);
+    const hdText = (V.agendaDay === k && V.agendaReadyOnly) ? `Siap tayang · ${hd.text}` : hd.text;
+    groupsHtml += `<div class="agenda-group">
+      <div class="agenda-group-head ${hd.cls}"><b>${esc(hdText)}</b><span>${arr.length} video</span></div>
+      ${arr.map(agendaCard).join('')}
+    </div>`;
+  }
+  if (!V.agendaDay && unscheduled.length) {
+    groupsHtml += `<div class="agenda-group">
+      <div class="agenda-group-head is-unsched"><b>Belum dijadwalkan</b><span>${unscheduled.length} video</span></div>
+      ${unscheduled.map(agendaCard).join('')}
+    </div>`;
+  }
+  if (!groupsHtml) {
+    const emptyMsg = V.agendaDay
+      ? (V.agendaReadyOnly ? 'Tidak ada video siap tayang di tanggal ini.' : 'Tidak ada video dijadwalkan di tanggal ini.')
+      : 'Tidak ada jadwal video di bulan ini.';
+    groupsHtml = `<div class="agenda-empty">${emptyMsg}</div>`;
+  }
+
+  const footRight = V.agendaDay
+    ? `<div class="agenda-foot-actions">
+        ${V.agendaReadyOnly ? `<button type="button" class="agenda-clear-day" data-act="agendashowall">Semua di tgl ini</button>` : ''}
+        <button type="button" class="agenda-clear-day" data-act="agendaclearday">Semua bulan</button>
+      </div>`
+    : '<span>Ketuk: semua · 2× ketuk: siap tayang</span>';
+
+  wrap.innerHTML = `<div class="agenda-cal">
+    <div class="agenda-cal-head">
+      <button type="button" class="agenda-nav-btn" data-act="agendaprev" aria-label="Bulan sebelumnya">${I.chevL}</button>
+      <div class="agenda-cal-title">${esc(agendaMonthLabel(y, m))}</div>
+      <button type="button" class="agenda-today-btn" data-act="agendatoday">Hari ini</button>
+      <button type="button" class="agenda-nav-btn" data-act="agendanext" aria-label="Bulan berikutnya">${I.chevR}</button>
+    </div>
+    <div class="agenda-weekdays" aria-hidden="true">
+      <span>Sen</span><span>Sel</span><span>Rab</span><span>Kam</span><span>Jum</span><span>Sab</span><span>Min</span>
+    </div>
+    <div class="agenda-days" role="grid" aria-label="Kalender jadwal upload">${dayCells}</div>
+    <div class="agenda-cal-foot">
+      <div class="agenda-legend">
+        <span><i class="agenda-dot wait"></i>Siap</span>
+        <span><i class="agenda-dot late"></i>Terlewat</span>
+        <span><i class="agenda-dot ok"></i>Selesai</span>
+      </div>
+      ${footRight}
+    </div>
+  </div>
+  <div class="agenda-groups">${groupsHtml}</div>`;
+}
 function render() {
   const vs = S.videos;
   const siap = vs.filter(v => v.status === 'siap').length;
@@ -523,11 +686,36 @@ function render() {
     statBtn('sudah', sudah, 'Sudah upload', 'ok') +
     statBtn('telat', telat, 'Terlewatkan', telat ? 'warn' : '');
 
+  renderBackupBanner();
+
   $('#sts').innerHTML =
     tabBtn('st', 'all', 'Semua', vs.length, V.st === 'all') +
     tabBtn('st', 'siap', 'Siap tayang', siap, V.st === 'siap') +
     tabBtn('st', 'sudah', 'Sudah upload', sudah, V.st === 'sudah') +
     tabBtn('st', 'telat', 'Terlewatkan', telat, V.st === 'telat', telat ? 'warn-tab' : '');
+
+  const platsEl = $('#plats');
+  if (platsEl) {
+    if (vs.length) {
+      platsEl.hidden = false;
+      const basePool = vs.filter(v =>
+        (V.cat === 'all' || (V.cat === '_none' ? !v.kat : v.kat === V.cat)) &&
+        (V.st === 'all' || (V.st === 'telat' ? late(v) : v.status === V.st))
+      );
+      platsEl.innerHTML =
+        `<span class="plat-f-lbl">Belum di:</span>` +
+        PLATFORMS.map(pl => {
+          const miss = basePool.filter(v => !(v.platforms && v.platforms[pl.key])).length;
+          const on = V.plat === pl.key;
+          return `<button type="button" class="plat-f-btn ${on ? 'on' : ''} ${miss === 0 ? 'done' : ''}" data-act="platfilter" data-v="${pl.key}" aria-pressed="${on}" title="Tampilkan yang belum diupload di ${pl.label}">${pl.short}<i>${miss}</i></button>`;
+        }).join('') +
+        (V.plat !== 'all' ? `<button type="button" class="plat-f-clear" data-act="platfilter" data-v="all">Semua</button>` : '');
+    } else {
+      platsEl.hidden = true;
+      platsEl.innerHTML = '';
+      if (V.plat !== 'all') V.plat = 'all';
+    }
+  }
 
   const none = vs.filter(v => !v.kat).length;
   const catsEl = $('#cats');
@@ -549,14 +737,24 @@ function render() {
 
   const items = list();
   const grid = $('#grid');
-  grid.classList.toggle('list', V.view === 'list');
-  grid.innerHTML = items.map(V.view === 'list' ? cardList : cardGrid).join('');
+  const agendaWrap = $('#agendaWrap');
+  const isAgenda = V.view === 'agenda' && vs.length > 0;
+  if (agendaWrap) agendaWrap.hidden = !isAgenda;
+  grid.hidden = isAgenda;
+  if (isAgenda) {
+    grid.innerHTML = '';
+    renderAgenda(items);
+  } else {
+    if (agendaWrap) agendaWrap.innerHTML = '';
+    grid.classList.toggle('list', V.view === 'list');
+    grid.innerHTML = items.map(V.view === 'list' ? cardList : cardGrid).join('');
+  }
 
   const e = $('#empty');
-  e.hidden = items.length > 0;
-  if (!items.length) {
+  e.hidden = isAgenda || items.length > 0;
+  if (!isAgenda && !items.length) {
     if (vs.length) {
-      if (V.st === 'telat' && !V.q.trim() && V.cat === 'all') {
+      if (V.st === 'telat' && !V.q.trim() && V.cat === 'all' && V.plat === 'all') {
         e.innerHTML = `<div class="empty-ico">${I.check}</div>
           <b>Tidak ada video terlewatkan</b>
           <p>Semua video yang belum diupload masih sesuai jadwal tayang.</p>
@@ -564,7 +762,7 @@ function render() {
       } else {
         e.innerHTML = `<div class="empty-ico">${I.film}</div>
           <b>Tidak ada video yang cocok</b>
-          <p>Coba ubah filter status, kategori, atau kata kunci pencarian.</p>
+          <p>Coba ubah filter status, platform, kategori, atau kata kunci pencarian.</p>
           <div class="empty-actions"><button class="btn sec" style="width:auto;margin:0" data-act="resetall">Reset filter</button></div>`;
       }
     } else {
@@ -744,7 +942,7 @@ function renderPlayerStatus(v) {
   const dateLbl = has ? `${dtfShort.format(t)}, ${tf.format(t)}` : 'Belum dijadwalkan';
   const subLbl = has
     ? (isDone ? 'Sudah diupload' : rel(t))
-    : (v.produk || '');
+    : '';
   const subCls = isDone ? 'ok' : (late(v) ? 'late' : '');
   const schedHtml = subLbl
     ? `${esc(dateLbl)} · <span class="${subCls}">${esc(subLbl)}</span>`
@@ -858,7 +1056,7 @@ function openPlayerWithFile(file, titleText) {
   if (!file) return;
   playerCur = '__draft';
   revokePlayerUrl();
-  $('#playerTitle').textContent = titleText || file.name || 'Pratinjau video';
+  $('#playerTitle').textContent = (titleText || '').trim() || 'Tanpa judul';
   $('#playerMeta').textContent = [file.name, formatBytes(file.size)].filter(Boolean).join(' · ');
   $('#playerCopyName').hidden = !file.name;
   renderPlayerStatus(null);
@@ -919,13 +1117,13 @@ async function openInFileManager(id, copyCapFirst = false, triggerBtn = null) {
         const b64 = await blobToBase64(f);
         const r = await FS.writeFile({ path: fileName, data: b64, directory: 'CACHE' });
         if (copiedOk) toast('Caption & hashtag disalin · Membuka menu bagi...');
-        await Share.share(sharePayload($('#fJudul')?.value.trim() || fileName, [r.uri]));
+        await Share.share(sharePayload($('#fProduk')?.value.trim() || 'Tanpa judul', [r.uri]));
       } catch (e) { toast(copiedOk ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
       return;
     }
     try {
       if (navigator.canShare && navigator.canShare({ files: [f] })) {
-        await navigator.share(sharePayload($('#fJudul')?.value.trim() || fileName, [f]));
+        await navigator.share(sharePayload($('#fProduk')?.value.trim() || 'Tanpa judul', [f]));
         return;
       }
     } catch (e) { if (e && e.name === 'AbortError') return; }
@@ -945,7 +1143,7 @@ async function openInFileManager(id, copyCapFirst = false, triggerBtn = null) {
   if (native && v.localUri && Share) {
     try {
       if (copiedOk) toast('Caption & hashtag disalin · Membuka menu bagi...');
-      await Share.share(sharePayload(v.judul || v.file || 'Video', [v.localUri]));
+      await Share.share(sharePayload(displayTitle(v), [v.localUri]));
     } catch (e) { toast(copiedOk ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
     return;
   }
@@ -958,14 +1156,14 @@ async function openInFileManager(id, copyCapFirst = false, triggerBtn = null) {
         const b64 = await blobToBase64(rec.blob);
         const r = await FS.writeFile({ path: fileName, data: b64, directory: 'CACHE' });
         if (copiedOk) toast('Caption & hashtag disalin · Membuka menu bagi...');
-        await Share.share(sharePayload(v.judul || fileName, [r.uri]));
+        await Share.share(sharePayload(displayTitle(v), [r.uri]));
       } catch (e) { toast(copiedOk ? 'Caption & hashtag disalin · Gagal membagikan' : 'Tidak bisa membuka file atau dibatalkan'); }
       return;
     }
     try {
       const f = new File([rec.blob], fileName, { type: mime });
       if (navigator.canShare && navigator.canShare({ files: [f] })) {
-        await navigator.share(sharePayload(v.judul || fileName, [f]));
+        await navigator.share(sharePayload(displayTitle(v), [f]));
         return;
       }
     } catch (e) {
@@ -1142,7 +1340,7 @@ function openDetail(id) {
         </button>
         <div class="detail-info">
           <h4>${esc(displayTitle(v))}</h4>
-          ${(v.produk && v.produk !== displayTitle(v)) ? `<p class="detail-prod">${esc(v.produk)}</p>` : '<div style="height:6px"></div>'}
+          <div style="height:6px"></div>
           <div class="detail-sched">${schedHtml}</div>
         </div>
       </div>
@@ -1231,16 +1429,11 @@ function openForm(id) {
 
       <div class="form-sec">
         <div class="form-sec-title">Info video</div>
-        <label class="l" for="fJudul">
-          <span>Judul video <small>tampil di halaman depan</small></span>
-        </label>
-        <input class="in" id="fJudul" value="${esc(v ? (v.judul || stripVideoExt(draft.file)) : stripVideoExt(draft.file))}" placeholder="Tulis judul video">
-
         <div class="l-row">
-          <label for="fProduk"><span>Nama produk <small>opsional</small></span></label>
+          <label for="fProduk"><span>Nama produk <small>tampil di halaman depan</small></span></label>
           <button type="button" class="mini paste-btn" data-act="paste" data-t="fProduk">${I.paste}<span>Tempel</span></button>
         </div>
-        <input class="in" id="fProduk" value="${esc(v ? v.produk : '')}" placeholder="Nama produk">
+        <input class="in" id="fProduk" value="${esc(v ? v.produk : '')}" placeholder="Tanpa judul (opsional)">
 
         <label class="l" for="fCat">Kategori</label>
         <select class="in" id="fCat">
@@ -1412,7 +1605,6 @@ function openForm(id) {
       toast('Link produk ditempel');
       return;
     }
-    if (targetId === 'fJudul') return;
     const el = $('#' + targetId);
     if (el) {
       el.value = t.replace(/\s*\r?\n+\s*/g, ' ').trim();
@@ -1425,11 +1617,8 @@ function openForm(id) {
   $('#fVideo').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     const name = await realFileName(f);
-    const prevFile = draft.file;
     draft.file = name;
     draft.videoFile = f;
-    const fj = $('#fJudul');
-    if (fj && looksLikeFileName(fj.value, prevFile)) fj.value = stripVideoExt(name);
     const sizeTxt = formatBytes(f.size);
     $('#fFile').textContent = sizeTxt ? `${name} · ${sizeTxt}` : name;
     const t = await makeThumb(f);
@@ -1489,8 +1678,8 @@ function makeThumb(file) {
   });
 }
 async function saveForm() {
-  const judul = ($('#fJudul')?.value || $('#fProduk')?.value || stripVideoExt(draft.file) || '').trim();
-  if (!judul) { toast('Tulis judul atau pilih file video dulu'); return; }
+  const produk = ($('#fProduk')?.value || '').trim();
+  const judul = produk || 'Tanpa judul';
   let kat = $('#fCat').value;
   if (kat === '__new') {
     kat = $('#fCatNew').value.trim();
@@ -1503,7 +1692,7 @@ async function saveForm() {
   const statusVal = editing ? (stEl ? stEl.value : (get(editing)?.status || 'siap')) : (hasPlat ? 'sudah' : 'siap');
   const o = {
     judul,
-    produk: $('#fProduk').value.trim(),
+    produk,
     badge: '',
     kat,
     caption: $('#fCap').value.trim(),
@@ -1712,8 +1901,83 @@ function getBackupMeta() {
   try { return JSON.parse(localStorage.getItem(BACKUP_META_KEY) || 'null'); }
   catch (e) { return null; }
 }
+function getBackupRemind() {
+  try {
+    const r = JSON.parse(localStorage.getItem(BACKUP_REMIND_KEY) || 'null');
+    return r && typeof r === 'object' ? r : { lastManualAt: null, lastManualCount: 0, changesSince: 0, dismissedAt: null, dismissedCount: null, dismissedChanges: null };
+  } catch (e) {
+    return { lastManualAt: null, lastManualCount: 0, changesSince: 0, dismissedAt: null, dismissedCount: null, dismissedChanges: null };
+  }
+}
+function setBackupRemind(r) {
+  try { localStorage.setItem(BACKUP_REMIND_KEY, JSON.stringify(r)); } catch (e) {}
+}
+function recordDataChange() {
+  const r = getBackupRemind();
+  r.changesSince = (r.changesSince || 0) + 1;
+  setBackupRemind(r);
+}
+function getBackupReminderInfo() {
+  const total = S.videos.length;
+  if (total < 1) return null;
+  const r = getBackupRemind();
+  const bm = getBackupMeta();
+  const hasMetaManual = !!(bm && bm.savedAt && bm.source && bm.source !== 'auto' && bm.source !== 'idb');
+  const lastManualAt = r.lastManualAt || (hasMetaManual ? bm.savedAt : null);
+  const baseCount = lastManualAt ? (r.lastManualAt ? (r.lastManualCount || 0) : (bm.count || 0)) : 0;
+  const added = Math.max(0, total - baseCount);
+  const changes = r.changesSince || 0;
+  if (r.dismissedAt) {
+    const sinceDismissAdd = total - (r.dismissedCount ?? total);
+    const sinceDismissChg = changes - (r.dismissedChanges ?? changes);
+    const ageOk = (Date.now() - r.dismissedAt) < 24 * 3600e3;
+    if (ageOk && sinceDismissAdd < 5 && sinceDismissChg < 15) return null;
+  }
+  if (!lastManualAt && total >= 3) {
+    return `Belum ada backup file JSON (${total} video). Simpan cadangan agar data aman.`;
+  }
+  if (lastManualAt && added >= 5) {
+    return `<b>${added} video baru</b> belum disimpan ke file backup JSON.`;
+  }
+  if (lastManualAt && changes >= 15) {
+    return `Ada banyak perubahan baru yang belum di-backup ke file JSON.`;
+  }
+  return null;
+}
+function renderBackupBanner() {
+  const el = $('#backupBanner');
+  if (!el) return;
+  const msg = getBackupReminderInfo();
+  if (!msg) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  el.innerHTML = `<span class="backup-banner-ico" aria-hidden="true">${I.alert}</span>
+    <span class="backup-banner-text">${msg}</span>
+    <div class="backup-banner-actions">
+      <button type="button" class="bb-btn" data-act="quickbackup">Backup</button>
+      <button type="button" class="bb-close" data-act="dismissbackup" aria-label="Tutup pengingat backup">${I.close}</button>
+    </div>`;
+}
+function dismissBackupBanner() {
+  const r = getBackupRemind();
+  r.dismissedAt = Date.now();
+  r.dismissedCount = S.videos.length;
+  r.dismissedChanges = r.changesSince || 0;
+  setBackupRemind(r);
+  renderBackupBanner();
+}
 function setBackupMeta(meta) {
   try { localStorage.setItem(BACKUP_META_KEY, JSON.stringify(meta)); } catch (e) {}
+  if (meta && meta.source && meta.source !== 'auto' && meta.source !== 'idb') {
+    setBackupRemind({
+      lastManualAt: meta.savedAt || Date.now(),
+      lastManualCount: meta.count ?? S.videos.length,
+      changesSince: 0,
+      dismissedAt: null,
+      dismissedCount: null,
+      dismissedChanges: null
+    });
+    renderBackupBanner();
+  }
   const el = $('#backupStat');
   if (el) el.textContent = backupStatusText();
 }
@@ -2487,11 +2751,11 @@ function renderDiagStage() {
     .join('');
   listEl.innerHTML = unmatched.map(v => `
     <div class="diag-card">
-      <div class="diag-title">${esc(v.judul || 'Tanpa judul')}</div>
-      <div class="diag-expected">Nama tercatat: ${esc(v.file || v.judul || '-')}</div>
+      <div class="diag-title">${esc(displayTitle(v))}</div>
+      <div class="diag-expected">Nama tercatat: ${esc(v.file || '-')}</div>
       ${diagFiles.length ? `
       <div class="diag-row">
-        <select class="in" id="diagSel_${v.id}" aria-label="Pilih file untuk ${esc(v.judul)}">
+        <select class="in" id="diagSel_${v.id}" aria-label="Pilih file untuk ${esc(displayTitle(v))}">
           <option value="">Pilih file dari daftar (${diagFiles.length})...</option>
           ${opts}
         </select>
@@ -2749,11 +3013,11 @@ async function doSync() {
     const t = ts(v); if (!(t > now)) continue;
     const h = remindH(v), when = `${tf.format(t)}`;
     if (h > 0 && t - h * 3600e3 > now) {
-      out.push({ id: v.id * 2, title: `Upload video ${rl(h)} lagi`, body: `${v.judul} tayang pukul ${when}. Caption dan hashtag sudah siap disalin.`,
+      out.push({ id: v.id * 2, title: `Upload video ${rl(h)} lagi`, body: `${displayTitle(v)} tayang pukul ${when}. Caption dan hashtag sudah siap disalin.`,
         schedule: { at: new Date(t - h * 3600e3), allowWhileIdle: true }, channelId: 'upload' });
     }
     if (S.set.atTime) {
-      out.push({ id: v.id * 2 + 1, title: 'Waktunya upload video', body: `${v.judul} dijadwalkan tayang sekarang.`,
+      out.push({ id: v.id * 2 + 1, title: 'Waktunya upload video', body: `${displayTitle(v)} dijadwalkan tayang sekarang.`,
         schedule: { at: new Date(t), allowWhileIdle: true }, channelId: 'upload' });
     }
   }
@@ -2770,7 +3034,7 @@ document.addEventListener('click', async e => {
     case 'play': e.stopPropagation(); openPlayer(id); break;
     case 'playdraft': {
       e.stopPropagation();
-      const titleText = draft.file || $('#fJudul')?.value.trim() || 'Pratinjau video';
+      const titleText = ($('#fProduk')?.value || '').trim() || 'Tanpa judul';
       if (draft.videoFile) openPlayerWithFile(draft.videoFile, titleText);
       else if (editing != null && hasMedia(get(editing))) openPlayer(editing);
       else { const fv = $('#fVideo'); if (fv) fv.click(); }
@@ -2900,15 +3164,82 @@ document.addEventListener('click', async e => {
     case 'close': closeSheet(); break;
     case 'cat': V.cat = b.dataset.v; render(); break;
     case 'st': V.st = b.dataset.v; render(); break;
+    case 'platfilter':
+      V.plat = (b.dataset.v === 'all' || V.plat === b.dataset.v) ? 'all' : b.dataset.v;
+      render();
+      break;
+    case 'agendaprev':
+      V.agendaMonth -= 1;
+      if (V.agendaMonth < 0) { V.agendaMonth = 11; V.agendaYear -= 1; }
+      V.agendaDay = null;
+      V.agendaReadyOnly = false;
+      render();
+      break;
+    case 'agendanext':
+      V.agendaMonth += 1;
+      if (V.agendaMonth > 11) { V.agendaMonth = 0; V.agendaYear += 1; }
+      V.agendaDay = null;
+      V.agendaReadyOnly = false;
+      render();
+      break;
+    case 'agendatoday': {
+      const td = new Date();
+      V.agendaYear = td.getFullYear();
+      V.agendaMonth = td.getMonth();
+      V.agendaDay = localDayKey(td.getTime());
+      V.agendaReadyOnly = false;
+      render();
+      break;
+    }
+    case 'agendaday': {
+      const day = b.dataset.d;
+      const nowMs = Date.now();
+      const isDouble = lastAgendaTap.day === day && (nowMs - lastAgendaTap.ts) < 360;
+      if (isDouble) {
+        lastAgendaTap = { day: null, ts: 0 };
+        V.agendaDay = day;
+        V.agendaReadyOnly = true;
+        if (V.st === 'sudah') V.st = 'all';
+        render();
+        const readyCnt = list().filter(v => !isNaN(ts(v)) && localDayKey(ts(v)) === day && v.status === 'siap').length;
+        toast(readyCnt ? `Menampilkan ${readyCnt} video siap tayang` : 'Tidak ada video siap tayang di tanggal ini');
+        break;
+      }
+      lastAgendaTap = { day, ts: nowMs };
+      if (V.agendaDay === day) {
+        V.agendaDay = null;
+        V.agendaReadyOnly = false;
+      } else {
+        V.agendaDay = day;
+        V.agendaReadyOnly = false;
+      }
+      render();
+      break;
+    }
+    case 'agendashowall':
+      V.agendaReadyOnly = false;
+      render();
+      break;
+    case 'agendaclearday':
+      V.agendaDay = null;
+      V.agendaReadyOnly = false;
+      render();
+      break;
+    case 'quickbackup':
+      await saveJsonToDevice();
+      break;
+    case 'dismissbackup':
+      dismissBackupBanner();
+      break;
     case 'view':
-      V.view = b.dataset.v === 'list' ? 'list' : 'grid';
+      V.view = (b.dataset.v === 'list' || b.dataset.v === 'agenda') ? b.dataset.v : 'grid';
       try { localStorage.setItem(VIEW_KEY, V.view); } catch (x) {}
       render();
       break;
     case 'clearq': V.q = ''; $('#q').value = ''; render(); $('#q').focus(); break;
     case 'resetall':
       e.preventDefault();
-      V.cat = 'all'; V.st = 'all'; V.q = ''; $('#q').value = ''; render();
+      V.cat = 'all'; V.st = 'all'; V.plat = 'all'; V.agendaDay = null; V.agendaReadyOnly = false; V.q = ''; $('#q').value = ''; render();
       break;
     case 'toggletheme': {
       const next = getTheme() === 'light' ? 'dark' : 'light';
@@ -3051,7 +3382,7 @@ document.addEventListener('click', async e => {
       const v = get(id); if (!v) break;
       askConfirm({
         title: 'Hapus video?',
-        message: `"${v.judul}" akan dihapus permanen dari bank video.`,
+        message: `"${displayTitle(v)}" akan dihapus permanen dari bank video.`,
         confirmLabel: 'Hapus',
         danger: true,
         onConfirm: () => {
@@ -3161,7 +3492,7 @@ document.addEventListener('click', async e => {
           toast('Semua video berhasil dihubungkan & siap diputar');
         } else {
           renderDiagStage();
-          toast(`"${v.judul}" terhubung · ${left} tersisa`);
+          toast(`"${displayTitle(v)}" terhubung · ${left} tersisa`);
         }
       } else {
         b.disabled = false;
@@ -3189,17 +3520,15 @@ $('#playerPick').addEventListener('change', async e => {
   if (!f || playerCur == null) return;
   const name = await realFileName(f);
   if (playerCur === '__draft') {
-    const prevFile = draft.file;
     draft.file = name;
     draft.videoFile = f;
-    const fj = $('#fJudul');
-    if (fj && looksLikeFileName(fj.value, prevFile)) fj.value = stripVideoExt(name);
+    const fp = $('#fProduk');
     const ff = $('#fFile');
     if (ff) ff.textContent = formatBytes(f.size) ? `${name} · ${formatBytes(f.size)}` : name;
     const t = await makeThumb(f);
     if (t) draft.thumb = t;
     setThumbPreview();
-    openPlayerWithFile(f, (fj && fj.value.trim()) || stripVideoExt(name));
+    openPlayerWithFile(f, (fp && fp.value.trim()) || 'Tanpa judul');
     return;
   }
   const v = get(playerCur);
@@ -3208,9 +3537,7 @@ $('#playerPick').addEventListener('change', async e => {
     try { await FolderSync.deleteLocalFile({ path: v.localPath }); } catch (err) {}
   }
   delete v.localUri; delete v.localPath; delete v.localSize;
-  const oldFile = v.file;
   v.file = name;
-  if (looksLikeFileName(v.judul, oldFile)) v.judul = stripVideoExt(name);
   v.srcSize = f.size || 0;
   const saved = await saveVideoFile(playerCur, f);
   const t = await makeThumb(f);

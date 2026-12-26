@@ -2324,6 +2324,374 @@ html[data-theme="light"] .player-box{
   box-shadow:0 24px 60px rgba(24,22,20,.18);
 }
 
+/* Backup reminder banner */
+.backup-banner{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  margin-bottom:12px;
+  padding:9px 11px;
+  background:var(--wait-soft);
+  border:1px solid rgba(244,185,66,.32);
+  border-radius:12px;
+  min-width:0;
+}
+.backup-banner-ico{
+  flex:none;
+  width:28px;
+  height:28px;
+  border-radius:8px;
+  background:rgba(244,185,66,.16);
+  color:var(--wait);
+  display:grid;
+  place-items:center;
+}
+.backup-banner-ico svg{width:15px;height:15px}
+.backup-banner-text{
+  flex:1;
+  min-width:0;
+  font-size:12px;
+  line-height:1.35;
+  color:var(--tx);
+  overflow-wrap:anywhere;
+}
+.backup-banner-text b{font-weight:700}
+.backup-banner-actions{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  flex:none;
+}
+.bb-btn{
+  height:30px;
+  padding:0 11px;
+  border-radius:8px;
+  background:var(--wait);
+  color:#1a1405;
+  font-size:12px;
+  font-weight:700;
+  white-space:nowrap;
+  transition:filter .14s var(--ease);
+}
+.bb-btn:hover{filter:brightness(1.06)}
+.bb-close{
+  width:28px;
+  height:28px;
+  border-radius:8px;
+  display:grid;
+  place-items:center;
+  color:var(--tx-2);
+}
+.bb-close:hover{background:rgba(255,255,255,.08);color:var(--tx)}
+.bb-close svg{width:14px;height:14px}
+
+/* Platform unuploaded filter row */
+.plat-filter-row{
+  display:flex;
+  flex-wrap:nowrap;
+  align-items:center;
+  gap:6px;
+  overflow-x:auto;
+  scrollbar-width:none;
+  -webkit-overflow-scrolling:touch;
+  padding-bottom:1px;
+}
+.plat-filter-row::-webkit-scrollbar{display:none}
+.plat-f-lbl{
+  flex:none;
+  font-size:11px;
+  font-weight:600;
+  color:var(--mu);
+  white-space:nowrap;
+  padding-right:2px;
+}
+.plat-f-btn{
+  flex:none;
+  height:30px;
+  padding:0 9px;
+  border-radius:8px;
+  background:var(--s1);
+  border:1px solid var(--line-soft);
+  color:var(--tx-2);
+  font-size:11.5px;
+  font-weight:700;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  white-space:nowrap;
+  transition:background .14s var(--ease),border-color .14s var(--ease),color .14s var(--ease);
+}
+.plat-f-btn i{
+  font-style:normal;
+  font-size:10.5px;
+  font-weight:600;
+  color:var(--mu);
+  font-variant-numeric:tabular-nums;
+}
+.plat-f-btn:hover{background:var(--s2);color:var(--tx)}
+.plat-f-btn.on{
+  background:var(--ac-soft);
+  border-color:rgba(240,90,60,.45);
+  color:#ffb4a2;
+}
+.plat-f-btn.on i{color:inherit;opacity:.85}
+.plat-f-btn.done{opacity:.55}
+.plat-f-clear{
+  flex:none;
+  height:30px;
+  padding:0 9px;
+  border-radius:8px;
+  font-size:11px;
+  font-weight:600;
+  color:var(--mu);
+  background:transparent;
+  border:1px dashed var(--line);
+  white-space:nowrap;
+}
+.plat-f-clear:hover{color:var(--tx);border-color:var(--mu)}
+
+/* Calendar & daily agenda view */
+.agenda-wrap{
+  display:flex;
+  flex-direction:column;
+  gap:14px;
+  min-width:0;
+}
+.agenda-cal{
+  background:var(--s1);
+  border:1px solid var(--line);
+  border-radius:14px;
+  padding:12px;
+  min-width:0;
+}
+.agenda-cal-head{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  margin-bottom:10px;
+}
+.agenda-cal-title{
+  flex:1;
+  min-width:0;
+  font-size:14px;
+  font-weight:700;
+  color:var(--tx);
+  text-align:center;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.agenda-nav-btn{
+  width:32px;
+  height:32px;
+  border-radius:9px;
+  background:var(--s2);
+  border:1px solid var(--line-soft);
+  color:var(--tx-2);
+  display:grid;
+  place-items:center;
+  flex:none;
+}
+.agenda-nav-btn:hover{background:var(--s3);color:var(--tx)}
+.agenda-nav-btn svg{width:16px;height:16px}
+.agenda-today-btn{
+  height:30px;
+  padding:0 10px;
+  border-radius:8px;
+  background:var(--s2);
+  border:1px solid var(--line-soft);
+  color:var(--tx-2);
+  font-size:11.5px;
+  font-weight:600;
+  flex:none;
+}
+.agenda-today-btn:hover{background:var(--s3);color:var(--tx)}
+.agenda-weekdays{
+  display:grid;
+  grid-template-columns:repeat(7,minmax(0,1fr));
+  gap:2px;
+  margin-bottom:4px;
+  text-align:center;
+  font-size:10.5px;
+  font-weight:600;
+  color:var(--mu);
+}
+.agenda-days{
+  display:grid;
+  grid-template-columns:repeat(7,minmax(0,1fr));
+  gap:3px;
+}
+.agenda-day{
+  min-height:42px;
+  border-radius:10px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:3px;
+  font-size:12.5px;
+  font-weight:600;
+  color:var(--tx-2);
+  background:transparent;
+  border:1px solid transparent;
+  transition:background .12s var(--ease),border-color .12s var(--ease),color .12s var(--ease);
+}
+.agenda-day.empty{pointer-events:none;visibility:hidden}
+.agenda-day:hover{background:var(--s2);color:var(--tx)}
+.agenda-day.today{
+  border-color:rgba(240,90,60,.55);
+  color:var(--ac);
+}
+.agenda-day.on{
+  background:var(--ac);
+  border-color:var(--ac);
+  color:#fff;
+}
+.agenda-day.on.ready-only{
+  background:var(--wait);
+  border-color:var(--wait);
+  color:#1a1405;
+}
+.agenda-day.on .agenda-dot{background:rgba(255,255,255,.92)!important}
+.agenda-day.on.ready-only .agenda-dot{background:rgba(26,20,5,.65)!important}
+.agenda-dots{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:2px;
+  height:5px;
+}
+.agenda-dot{
+  width:5px;
+  height:5px;
+  border-radius:50%;
+}
+.agenda-dot.wait{background:var(--wait)}
+.agenda-dot.ok{background:var(--ok)}
+.agenda-dot.late{background:var(--bad)}
+.agenda-cal-foot{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-top:9px;
+  padding-top:9px;
+  border-top:1px solid var(--line-soft);
+  font-size:11px;
+  color:var(--mu);
+}
+.agenda-legend{
+  display:flex;
+  align-items:center;
+  gap:10px;
+}
+.agenda-legend span{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+}
+.agenda-foot-actions{
+  display:inline-flex;
+  align-items:center;
+  gap:10px;
+}
+.agenda-clear-day{
+  font-size:11.5px;
+  font-weight:600;
+  color:var(--ac);
+}
+.agenda-groups{
+  display:flex;
+  flex-direction:column;
+  gap:14px;
+}
+.agenda-group{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  min-width:0;
+}
+.agenda-group-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:0 2px;
+}
+.agenda-group-head b{
+  font-size:13px;
+  font-weight:700;
+  color:var(--tx);
+}
+.agenda-group-head.is-today b{color:var(--ac)}
+.agenda-group-head.is-unsched b{color:var(--mu)}
+.agenda-group-head span{
+  font-size:11.5px;
+  color:var(--mu);
+  font-variant-numeric:tabular-nums;
+}
+.agenda-empty{
+  padding:24px 14px;
+  text-align:center;
+  background:var(--s1);
+  border:1px solid var(--line-soft);
+  border-radius:14px;
+  color:var(--mu);
+  font-size:13px;
+}
+.agenda-row .agenda-time{
+  display:inline-flex;
+  align-items:center;
+  height:20px;
+  padding:0 6px;
+  border-radius:6px;
+  background:var(--s2);
+  border:1px solid var(--line-soft);
+  font-size:11px;
+  font-weight:700;
+  color:var(--tx);
+  font-variant-numeric:tabular-nums;
+  flex:none;
+}
+.agenda-row .agenda-time.late{
+  background:var(--bad-soft);
+  border-color:rgba(242,109,109,.35);
+  color:var(--bad);
+}
+.agenda-row .agenda-time.ok{
+  background:var(--ok-soft);
+  border-color:rgba(78,203,139,.35);
+  color:var(--ok);
+}
+
+html[data-theme="light"] .backup-banner{
+  border-color:rgba(179,119,0,.28);
+}
+html[data-theme="light"] .bb-btn{
+  background:#b37700;
+  color:#fff;
+}
+html[data-theme="light"] .bb-close:hover{
+  background:rgba(24,22,20,.06);
+}
+html[data-theme="light"] .plat-f-btn.on{
+  border-color:rgba(229,79,48,.38);
+  color:#c83c1f;
+}
+html[data-theme="light"] .agenda-day.on.ready-only{
+  background:#b37700;
+  border-color:#b37700;
+  color:#fff;
+}
+html[data-theme="light"] .agenda-day.on.ready-only .agenda-dot{
+  background:rgba(255,255,255,.92)!important;
+}
+html[data-theme="light"] .agenda-cal,
+html[data-theme="light"] .agenda-empty{
+  box-shadow:0 1px 2px rgba(24,22,20,.05);
+}
+
 @media (prefers-reduced-motion:reduce){
   *{transition:none!important;animation:none!important}
 }
